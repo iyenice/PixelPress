@@ -1,4 +1,4 @@
-PixelPress 1.0.1 - perceptual photo compressor for Windows
+PixelPress 1.0.2 - perceptual photo compressor for Windows
 ==========================================================
 
 Start: unzip anywhere, double-click PixelPress.exe (no installation).
@@ -38,6 +38,11 @@ Third-party tools and licenses: resources\bin\licenses
 
 Version 1.0.0 is the first stable release (10 Dec 2026). It follows the development builds
 numbered 1.0 to 1.4.6 and the 1.5.0 release candidate, and replaces all of them.
+
+What's new in 1.0.2 (one fix)
+- Fast / Balanced / Maximum: when every result is turned down by the quality check, the photo
+  is now kept (or repacked losslessly) with a note. 1.0.1 reported it as an error and wrote no
+  file, which mostly hit black-and-white photos.
 
 What's new in 1.0.1 (fixes only)
 - Balanced / Maximum: the Butteraugli check now really runs on black-and-white photos (it was

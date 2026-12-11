@@ -12,5 +12,5 @@ cp -r /home/claude/jpegli-studio/bin resources/bin
 cp /home/claude/build/README.txt . 2>/dev/null || true
 cp /home/claude/build/pixelpress.cmd . 2>/dev/null || true
 cd /home/claude/build && node setres.mjs out/PixelPress/PixelPress.exe /tmp/appsrc/package.json
-rm -f PixelPress-1.0.1-win-x64.zip && (cd out && zip -qr -9 ../PixelPress-1.0.1-win-x64.zip PixelPress)
-ls -la PixelPress-1.0.1-win-x64.zip
+rm -f PixelPress-1.0.2-win-x64.zip && (cd out && zip -qr -9 ../PixelPress-1.0.2-win-x64.zip PixelPress)
+ls -la PixelPress-1.0.2-win-x64.zip

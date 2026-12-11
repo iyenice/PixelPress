@@ -480,7 +480,7 @@ function fixContainerLengths(segs, secondaries) {
   });
 }
 
-const APP_VERSION = (() => { try { return require('../package.json').version; } catch { return '1.0.1'; } })();
+const APP_VERSION = (() => { try { return require('../package.json').version; } catch { return '1.0.2'; } })();
 /** Insert (or replace) a PixelPress COM marker so later runs can recognise optimized files. */
 function addComment(buf, text) {
   const j = jpegSegments(buf);
@@ -1786,6 +1786,7 @@ function journalRecover() {
   return agg;
 }
 
+const sniffExt = (e) => /^\.(jpe?g|jfif)$/i.test(e || '');
 const inFlightSrc = new Map(); // serialize concurrent workers targeting the exact same source file
 function serializeSrc(srcPath, fn) {
   const k = pathKey(srcPath);
@@ -1930,6 +1931,15 @@ async function compressOneInner(file, opts, outRootIn, onStage) {
       if (!errors.length || errors.every((x) => /skipped/.test(x))) {
         // Nothing applicable (e.g. transparent HEIC with JPEG-only output): keep the original untouched.
         const note = ['No enabled format supports this image (transparency) - original kept'];
+        if (opts.outputMode === 'overwrite') return { ok: true, dest: src, newSize: file.size, keptOriginal: true, winner: null, candidates: summary, errors: note };
+        const dest = await copyKeptOriginal(src, ext, opts, outRoot);
+        return { ok: true, dest, newSize: file.size, keptOriginal: true, winner: null, candidates: summary, errors: note };
+      }
+      // Every result was turned down by a quality check (nothing failed technically): the photo
+      // cannot be made smaller at this quality, so keep it - that is a result, not an error.
+      if (errors.length && errors.every((x) => /- rejected$|skipped/.test(x))) {
+        const note = ['No result passed the quality check at this target - original kept', ...errors];
+        if (!b.ctx.isHeic && sniffExt(ext)) return await keepOrRepack(note, {}, summary, ext.toLowerCase() === '.jfif' ? '.jpg' : ext);
         if (opts.outputMode === 'overwrite') return { ok: true, dest: src, newSize: file.size, keptOriginal: true, winner: null, candidates: summary, errors: note };
         const dest = await copyKeptOriginal(src, ext, opts, outRoot);
         return { ok: true, dest, newSize: file.size, keptOriginal: true, winner: null, candidates: summary, errors: note };
