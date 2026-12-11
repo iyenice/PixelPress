@@ -56,22 +56,30 @@ using jxl::ImageBundle;
 using jxl::ImageF;
 
 bool Load(const std::string& path, CodecInOut* io) {
+  if (path.empty() || !io) return false;
   std::vector<uint8_t> encoded;
-  if (!jpegxl::tools::ReadFile(path.c_str(), &encoded)) return false;
-  return static_cast<bool>(
-      jxl::SetFromBytes(jxl::Bytes(encoded), jxl::extras::ColorHints(), io));
+  if (!jpegxl::tools::ReadFile(path.c_str(), &encoded) || encoded.empty()) return false;
+  if (!jxl::SetFromBytes(jxl::Bytes(encoded), jxl::extras::ColorHints(), io)) return false;
+  return io->xsize() > 0 && io->ysize() > 0 && io->Main().HasColor();
 }
 
 // Per-tile high-frequency (grain/texture) energy of the luma of an image in
 // its native (gamma) encoding: std-dev of (Y - 3x3 box blur(Y)).
 std::vector<float> TileHF(const ImageBundle& ib, size_t tile) {
+  if (tile == 0 || !ib.HasColor()) return {};
   const jxl::Image3F& c = ib.color();
   const size_t W = c.xsize(), H = c.ysize();
+  if (W < tile || H < tile || W < 3 || H < 3) return {};
   const size_t tx = W / tile, ty = H / tile;
+  const bool gray = ib.IsGray();
   std::vector<float> out(tx * ty, 0.f);
   std::vector<float> y0(W), y1(W), y2(W);
   auto luma = [&](size_t y, std::vector<float>& dst) {
     const float* r = c.ConstPlaneRow(0, y);
+    if (gray) {
+      std::memcpy(dst.data(), r, W * sizeof(float));
+      return;
+    }
     const float* g = c.ConstPlaneRow(1, y);
     const float* b = c.ConstPlaneRow(2, y);
     for (size_t x = 0; x < W; ++x) dst[x] = 0.2126f * r[x] + 0.7152f * g[x] + 0.0722f * b[x];
@@ -102,13 +110,18 @@ std::vector<float> TileHF(const ImageBundle& ib, size_t tile) {
 // Copy a rectangle of an ImageBundle (same colour encoding) into a new bundle.
 std::unique_ptr<ImageBundle> Crop(const ImageBundle& src, const jxl::ImageMetadata* meta,
                                   size_t x0, size_t y0, size_t w, size_t h) {
+  if (!src.HasColor() || !meta || w == 0 || h == 0) return nullptr;
+  if (x0 > src.xsize() || y0 > src.ysize() || w > src.xsize() - x0 || h > src.ysize() - y0) return nullptr;
   JxlMemoryManager* mm = jpegxl::tools::NoMemoryManager();
   auto c = jxl::Image3F::Create(mm, w, h);
   if (!c.ok()) return nullptr;
   jxl::Image3F img = std::move(c).value_();
-  for (size_t ch = 0; ch < 3; ++ch)
+  const bool gray = src.IsGray();
+  for (size_t ch = 0; ch < 3; ++ch) {
+    const size_t src_ch = gray ? 0 : ch;
     for (size_t y = 0; y < h; ++y)
-      std::memcpy(img.PlaneRow(ch, y), src.color().ConstPlaneRow(ch, y0 + y) + x0, w * sizeof(float));
+      std::memcpy(img.PlaneRow(ch, y), src.color().ConstPlaneRow(src_ch, y0 + y) + x0, w * sizeof(float));
+  }
   auto ib = jxl::make_unique<ImageBundle>(mm, meta);
   if (!ib->SetFromImage(std::move(img), src.c_current())) return nullptr;
   return ib;
@@ -120,20 +133,28 @@ struct Rect { size_t x, y, w, h; };
 // least grain kept and the two most textured - scored with Butteraugli.
 std::vector<Rect> PickCrops(size_t W, size_t H, size_t tile, const std::vector<float>& hf0,
                             const std::vector<float>& hf1) {
-  const size_t B = 1024, tx = W / tile, ty = H / tile;
+  if (W == 0 || H == 0) return {};
+  const size_t B = 1024;
   if (W <= B && H <= B) return {{0, 0, W, H}};
+  const size_t tx = tile ? W / tile : 0, ty = tile ? H / tile : 0;
+  const bool have_hf = tile > 0 && tx > 0 && ty > 0 &&
+                       hf0.size() >= tx * ty && hf1.size() >= tx * ty;
   struct Cand { size_t x, y; double ratio, tex; };
   std::vector<Cand> cs;
   const size_t step = B / 2;
-  for (size_t y = 0; y + B <= H || (y == 0 && H < B); y += step) {
-    for (size_t x = 0; x + B <= W || (x == 0 && W < B); x += step) {
+  for (size_t y = 0; (H >= B && y <= H - B) || (y == 0 && H < B); y += step) {
+    for (size_t x = 0; (W >= B && x <= W - B) || (x == 0 && W < B); x += step) {
       double sr = 0, st = 0; int n = 0, nt = 0;
-      for (size_t yy = y / tile; yy < std::min(ty, (y + B) / tile); ++yy)
-        for (size_t xx = x / tile; xx < std::min(tx, (x + B) / tile); ++xx) {
-          float a = hf0[yy * tx + xx];
-          st += a; nt++;
-          if (a > 0.004f) { sr += hf1[yy * tx + xx] / a; n++; }
-        }
+      if (have_hf) {
+        const size_t y_end = std::min(ty, (y + std::min(B, H - y)) / tile);
+        const size_t x_end = std::min(tx, (x + std::min(B, W - x)) / tile);
+        for (size_t yy = y / tile; yy < y_end; ++yy)
+          for (size_t xx = x / tile; xx < x_end; ++xx) {
+            float a = hf0[yy * tx + xx];
+            st += a; nt++;
+            if (a > 0.004f) { sr += hf1[yy * tx + xx] / a; n++; }
+          }
+      }
       cs.push_back({x, y, n ? sr / n : 1.0, nt ? st / nt : 0});
       if (W < B) break;
     }
@@ -190,7 +211,9 @@ int main(int argc, char** argv) {
   if (lowmem < 0) lowmem = mp > 16 ? 1 : 0;
   g_ppssim_lowmem = lowmem == 1;
   if (threads <= 0) threads = lowmem ? 1 : 3;
-  Ssim2Reference* sref = alpha ? nullptr : PrepareSsim2ReferenceRaw(ref.Main());
+  threads = std::max(1, std::min(3, threads));
+  std::unique_ptr<Ssim2Reference, void (*)(Ssim2Reference*)> sref(
+      alpha ? nullptr : PrepareSsim2ReferenceRaw(ref.Main()), FreeSsim2Reference);
   const size_t kTile = 32;
   const std::vector<float> hf0 = TileHF(ref.Main(), kTile);
   const size_t refW = ref.xsize(), refH = ref.ysize();
@@ -221,10 +244,12 @@ int main(int argc, char** argv) {
     if (cand.xsize() != refW || cand.ysize() != refH) {
       printf("ERR size mismatch\n"); fflush(stdout); continue;
     }
+    const bool cand_alpha = cand.Main().HasAlpha();
     // Grain first (needs the candidate in its original encoding).
     std::vector<float> hf1 = TileHF(cand.Main(), kTile);
     std::vector<float> ratios;
-    for (size_t t = 0; t < hf0.size(); ++t) {
+    const size_t ntiles = std::min(hf0.size(), hf1.size());
+    for (size_t t = 0; t < ntiles; ++t) {
       if (hf0[t] > 0.004f) ratios.push_back(hf1[t] / hf0[t]);
     }
     double p10 = 1.0, lowfrac = 0.0;
@@ -238,52 +263,58 @@ int main(int argc, char** argv) {
     }
     // Localized Butteraugli on the riskiest crops (before the in-place transform).
     float ba = -1.f; double ba3 = -1.0; size_t wx = 0, wy = 0;
-    if (want_ba && use_ba && !alpha) {
+    if (want_ba && use_ba && !alpha && !cand_alpha && refW >= 8 && refH >= 8) {
       const ImageBundle* R = refMain();
-      jxl::ImageMetadata meta0 = R ? *R->metadata() : *cand.Main().metadata(), meta1 = *cand.Main().metadata();
-      jxl::ImageMetadata rgbMeta0 = meta0, rgbMeta1 = meta1;
-      // Grey images stay grey (linear): a grey -> RGB transform is refused by the colour
-      // management, which silently skipped the Butteraugli check for black-and-white photos.
-      const bool g0 = R ? R->IsGray() : cand.Main().IsGray(), g1 = cand.Main().IsGray();
-      rgbMeta0.color_encoding = jxl::ColorEncoding::LinearSRGB(g0);
-      rgbMeta1.color_encoding = jxl::ColorEncoding::LinearSRGB(g1);
-      for (const Rect& r : PickCrops(refW, refH, kTile, hf0, hf1)) {
-        if (!R) break;
-        auto a0 = Crop(*R, &meta0, r.x, r.y, r.w, r.h);
-        auto a1 = Crop(cand.Main(), &meta1, r.x, r.y, r.w, r.h);
-        if (!a0 || !a1) continue;
-        ImageBundle s0(mm, &rgbMeta0), s1(mm, &rgbMeta1);
-        const ImageBundle *l0 = nullptr, *l1 = nullptr;
-        if (!jxl::TransformIfNeeded(*a0, jxl::ColorEncoding::LinearSRGB(g0), cms, nullptr, &s0, &l0) ||
-            !jxl::TransformIfNeeded(*a1, jxl::ColorEncoding::LinearSRGB(g1), cms, nullptr, &s1, &l1)) continue;
-        jxl::JxlButteraugliComparator comp(params, cms);
-        ImageF diffmap; float score = -1.f;
-        if (!comp.SetReferenceImage(*l0) || !comp.CompareWith(*l1, &diffmap, &score)) continue;
-        double p3 = jxl::ComputeDistanceP(diffmap, params, 3.0);
-        if (score > ba) { ba = score; wx = r.x; wy = r.y; }
-        ba3 = std::max(ba3, p3);
+      if (R && R->HasColor()) {
+        jxl::ImageMetadata meta0 = *R->metadata(), meta1 = *cand.Main().metadata();
+        jxl::ImageMetadata rgbMeta0 = meta0, rgbMeta1 = meta1;
+        // Grey images stay grey (linear): a grey -> RGB transform is refused by the colour
+        // management, which silently skipped the Butteraugli check for black-and-white photos.
+        const bool g0 = R->IsGray(), g1 = cand.Main().IsGray();
+        rgbMeta0.color_encoding = jxl::ColorEncoding::LinearSRGB(g0);
+        rgbMeta1.color_encoding = jxl::ColorEncoding::LinearSRGB(g1);
+        for (const Rect& r : PickCrops(refW, refH, kTile, hf0, hf1)) {
+          if (r.w < 8 || r.h < 8) continue;
+          auto a0 = Crop(*R, &meta0, r.x, r.y, r.w, r.h);
+          auto a1 = Crop(cand.Main(), &meta1, r.x, r.y, r.w, r.h);
+          if (!a0 || !a1) continue;
+          ImageBundle s0(mm, &rgbMeta0), s1(mm, &rgbMeta1);
+          const ImageBundle *l0 = nullptr, *l1 = nullptr;
+          if (!jxl::TransformIfNeeded(*a0, jxl::ColorEncoding::LinearSRGB(g0), cms, nullptr, &s0, &l0) ||
+              !jxl::TransformIfNeeded(*a1, jxl::ColorEncoding::LinearSRGB(g1), cms, nullptr, &s1, &l1)) continue;
+          jxl::JxlButteraugliComparator comp(params, cms);
+          ImageF diffmap; float score = -1.f;
+          if (!comp.SetReferenceImage(*l0) || !comp.CompareWith(*l1, &diffmap, &score)) continue;
+          double p3 = jxl::ComputeDistanceP(diffmap, params, 3.0);
+          if (std::isfinite(score) && score > ba) { ba = score; wx = r.x; wy = r.y; }
+          if (std::isfinite(p3)) ba3 = std::max(ba3, p3);
+        }
       }
     }
     // SSIMULACRA2 (worst of dark/bright blend for alpha images, like the CLI)
     double s2;
-    if (!alpha && sref) {
+    if (!alpha && !cand_alpha && sref) {
       auto r = ComputeSSIMULACRA2CachedInPlace(*sref, cand.Main(), threads);
       if (!r.ok()) { printf("ERR ssimulacra2\n"); fflush(stdout); continue; }
       s2 = std::move(r).value_().Score();
-    } else if (!alpha) {
-      auto r = ComputeSSIMULACRA2(ref.Main(), cand.Main());
+    } else if (!alpha && !cand_alpha) {
+      const ImageBundle* R = refMain();
+      if (!R) { printf("ERR reference unavailable\n"); fflush(stdout); continue; }
+      auto r = ComputeSSIMULACRA2(*R, cand.Main());
       if (!r.ok()) { printf("ERR ssimulacra2\n"); fflush(stdout); continue; }
       s2 = std::move(r).value_().Score();
     } else {
-      auto a = ComputeSSIMULACRA2(ref.Main(), cand.Main(), 0.1f);
-      auto b = ComputeSSIMULACRA2(ref.Main(), cand.Main(), 0.9f);
+      const ImageBundle* R = refMain();
+      if (!R) { printf("ERR reference unavailable\n"); fflush(stdout); continue; }
+      auto a = ComputeSSIMULACRA2(*R, cand.Main(), 0.1f);
+      auto b = ComputeSSIMULACRA2(*R, cand.Main(), 0.9f);
       if (!a.ok() || !b.ok()) { printf("ERR ssimulacra2\n"); fflush(stdout); continue; }
       s2 = std::min(std::move(a).value_().Score(), std::move(b).value_().Score());
     }
+    if (!std::isfinite(s2)) { printf("ERR ssimulacra2\n"); fflush(stdout); continue; }
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     printf("OK %.6f %.6f %.6f %.4f %.4f %.1f %zu %zu\n", s2, ba, ba3, p10, lowfrac, ms, wx, wy);
     fflush(stdout);
   }
-  FreeSsim2Reference(sref);
   return 0;
 }

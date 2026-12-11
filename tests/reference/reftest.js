@@ -4,7 +4,11 @@ const fake={app:{isPackaged:false,whenReady:()=>new Promise(()=>{}),on(){}},Brow
 const o=Module._load;Module._load=function(r,...a){return r==='electron'?fake:o.call(this,r,...a)};
 process.env.PIXELPRESS_TEST=1;
 const unhandled=[];process.on('unhandledRejection',(e)=>unhandled.push(String(e&&e.stack||e).slice(0,300)));
-const m=require('/home/claude/jpegli-studio/src/main.js');
+const ROOT=path.resolve(__dirname,'..','..');
+const BIN=process.env.PIXELPRESS_BINMAP?JSON.parse(process.env.PIXELPRESS_BINMAP):{};
+const djpegBin=(()=>{if(BIN.djpeg)return BIN.djpeg;const bundled=path.join(ROOT,'bin',process.platform==='win32'?'djpeg.exe':'djpeg');return fs.existsSync(bundled)?bundled:'djpeg';})();
+const NULDEV=process.platform==='win32'?'NUL':'/dev/null';
+const m=require(path.join(ROOT,'src','main.js'));
 const [,,listFile,outDir,resFile,speed='instant']=process.argv;
 const all=fs.readFileSync(listFile,'utf8').split('\n').filter(Boolean);
 const done=new Set(fs.existsSync(resFile)?fs.readFileSync(resFile,'utf8').split('\n').filter(Boolean).map(l=>{try{return JSON.parse(l).file}catch{return null}}):[]);
@@ -35,7 +39,7 @@ const tmpCount=()=>fs.readdirSync(os.tmpdir()).filter(x=>/^pixelpress-/.test(x))
         else{
           if(ns>=f.size)fl.push('output not smaller');
           if(/\.jpe?g$/i.test(r.dest)){
-            const dj=spawnSync('djpeg',['-scale','1/8','-outfile','/dev/null',r.dest],{encoding:'utf8'});
+            const dj=spawnSync(djpegBin,['-scale','1/8','-outfile',NULDEV,r.dest],{encoding:'utf8'});
             if(dj.status!==0||/corrupt|premature|warning|invalid|bogus/i.test(dj.stderr))fl.push('output does not decode cleanly');
             const ob=fs.readFileSync(r.dest);const od=m.imageDims(ob.subarray(0,262144));const oo=m.jpegOrientation(ob);
             if(p.d&&od){const swap=p.ori>=5&&p.ori<=8&&oo===1&&kind!=='lossless';const ew=swap?p.d.h:p.d.w,eh=swap?p.d.w:p.d.h;if(od.w!==ew||od.h!==eh)fl.push(`shape ${od.w}x${od.h} expected ${ew}x${eh}`);}

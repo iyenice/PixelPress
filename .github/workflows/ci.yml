@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Validate package.json
+        run: node -e "JSON.parse(require('fs').readFileSync('package.json', 'utf8'))"
+
+      - name: Check JS syntax (src/, src/engine/, tests/, build/)
+        run: npm run lint:syntax
+
+      - name: Check shell & Python build scripts (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          bash -n build/build.sh build/pack.sh
+          python3 -m py_compile build/fixed.py
+
+      - name: Run standalone audit & unit test suites
+        run: npm test

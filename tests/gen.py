@@ -1,10 +1,14 @@
 import os,random,struct,subprocess,io,shutil
 from PIL import Image, ImageCms
 import numpy as np
+import tempfile
 random.seed(7); np.random.seed(7)
-D='/tmp/fz/in'; S='/mnt/user-data/uploads/PixelPress-samples/original'
-base=os.path.join(S,'20261114-134739.JPG')  # iPhone 17 with gain map, mirrored
-photo=Image.open(os.path.join(S,'20260902-132630.JPG')); photo.load()
+CORPUS = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'corpus')
+D = os.environ.get('PIXELPRESS_FUZZ_OUT', os.path.join(tempfile.gettempdir(), 'fz', 'in'))
+S = os.environ.get('PIXELPRESS_SAMPLES_DIR', CORPUS)
+os.makedirs(D, exist_ok=True)
+base = os.path.join(S, os.environ.get('PIXELPRESS_SAMPLE_GAINMAP', 'iphone17_gainmap_24mp.jpg'))
+photo = Image.open(os.path.join(S, os.environ.get('PIXELPRESS_SAMPLE_PHOTO', 'nikon_gps.jpg'))); photo.load()
 small=photo.resize((800,600))
 def save(name,img,**kw): img.save(os.path.join(D,name),**kw)
 def raw(name,data): open(os.path.join(D,name),'wb').write(data)
@@ -35,9 +39,11 @@ b=bytearray(open(os.path.join(D,'orient_6.jpg'),'rb').read()); i=b.find(b'Exif\0
 # --- real-file variants
 shutil.copy(base,os.path.join(D,'iphone_gainmap_mirror.jpg'))
 p=os.path.join(D,'iphone_gainmap_rot8.jpg'); shutil.copy(base,p); subprocess.run(['exiftool','-q','-overwrite_original','-Orientation#=8',p])
-shutil.copy('/mnt/user-data/uploads/PixelPress-samples/jpeg-mini/20261114-134739.jpg',os.path.join(D,'jpegmini_output.jpg'))
-shutil.copy('/home/claude/jpegli-studio/tests/corpus/heic_12mp.heic',os.path.join(D,'real.heic'))
-shutil.copy('/home/claude/jpegli-studio/tests/corpus/heic_alpha.heic',os.path.join(D,'alpha.heic'))
+jm_sample = os.environ.get('PIXELPRESS_SAMPLE_JPEGMINI')
+if jm_sample and os.path.isfile(jm_sample):
+    shutil.copy(jm_sample, os.path.join(D, 'jpegmini_output.jpg'))
+shutil.copy(os.path.join(CORPUS, 'heic_12mp.heic'), os.path.join(D, 'real.heic'))
+shutil.copy(os.path.join(CORPUS, 'heic_alpha.heic'), os.path.join(D, 'alpha.heic'))
 # --- broken / wrong files
 data=open(base,'rb').read()
 raw('empty.jpg',b''); raw('zero_4k.jpg',b'\0'*4096); raw('random.jpg',os.urandom(50000)); raw('text.heic',b'hello world')
@@ -45,7 +51,7 @@ raw('truncated_half.jpg',data[:len(data)//2]); raw('truncated_header.jpg',data[:
 raw('soi_only.jpg',b'\xff\xd8'); raw('trailing_garbage.jpg',open(os.path.join(D,'odd_1001x777.jpg'),'rb').read()+os.urandom(5000))
 png=io.BytesIO(); small.save(png,'PNG'); raw('png_named.jpg',png.getvalue())
 raw('jpeg_named.png',open(os.path.join(D,'odd_1001x777.jpg'),'rb').read())
-raw('heic_truncated.heic',open('/home/claude/jpegli-studio/tests/corpus/heic_12mp.heic','rb').read()[:20000])
+raw('heic_truncated.heic', open(os.path.join(CORPUS, 'heic_12mp.heic'), 'rb').read()[:20000])
 for k in range(25):  # random byte corruption in the scan data of a real photo
     b=bytearray(open(os.path.join(D,'odd_1001x777.jpg'),'rb').read())
     for _ in range(random.choice([1,5,50])): j=random.randrange(700,len(b)); b[j]=random.randrange(256)

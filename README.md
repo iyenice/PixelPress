@@ -31,23 +31,33 @@ Result files are in `tests/reference/`.
 
 | Path | Contents |
 |---|---|
-| `src/` | Electron app. `main.js` is the engine, `heic.js` HEIC decode, `renderer.js` / `index.html` / `styles.css` the window |
+| `src/` | Electron app: `main.js` (entrypoint & IPC wiring), `engine/` (modular compression, codec, media/metadata, safety/undo, and CLI submodules), `heic.js` (HEIC decode), `preload.js`, and `renderer.js` / `index.html` / `styles.css` |
 | `native/` | Own native tools: `ppscore` (quality checker built on libjxl's SSIMULACRA2 and Butteraugli), `ppdate` (Windows creation date) |
-| `build/` | Build and packaging scripts, icon, the shipped `README.txt` and `pixelpress.cmd` |
-| `tests/` | Regression suite, undo/command-line tests, Windows audit tests, stress test, bug-hunt harness, UI test, reference-run tools and results |
+| `build/` | Portable build, packaging, and benchmark scripts, icon, the shipped `README.txt` and `pixelpress.cmd` |
+| `tests/` | Standalone audit tests (`audit_fixes_test.js`), regression suite, undo/command-line tests, Windows audit tests, stress test, bug-hunt harness, UI test, reference-run tools and results |
+| `.github/workflows/` | CI workflow (`ci.yml`) running syntax checks and standalone tests on Linux and Windows |
 
 ## Building
 
 The encoder binaries are not in this repository; `THIRD_PARTY.txt` lists them with versions and licences.
 
-1. `npm install` (only dependency: `libheif-js`).
-2. Put the encoder binaries in `bin/`: `build/build.sh` cross-compiles the own tools (cjpegli, ppscore, MozJPEG cjpeg/djpeg/jpegtran, ppdate) with MinGW-w64 from libjxl 0.11.1 and MozJPEG 4.1.5; the others (cjxl, cwebp, avifenc, oxipng and their decoders) are the official upstream Windows builds.
-3. `npx electron .` to run from source, or `build/pack.sh` to package (the script has the author's paths in it; adjust them).
+1. `npm install` (runtime dependency: `libheif-js`; dev/packaging tools: `electron`, `@electron/asar`, `resedit`).
+2. Put the encoder binaries in `bin/`: `build/build.sh` cross-compiles the own tools (`cjpegli`, `ppscore`, MozJPEG `mozcjpeg`/`djpeg`/`jpegtran`, `ppdate`) with MinGW-w64 from libjxl 0.11.1 and MozJPEG 4.1.5; the others (`cjxl`, `cwebp`, `avifenc`, `oxipng` and their decoders) are the official upstream Windows builds.
+3. `npm start` (or `npx electron .`) to run from source, or `build/pack.sh` to package a portable Windows `.zip`.
+
+All build and packaging scripts default to repo-relative paths (staging under `out/`, binaries under `bin/`) and accept environment variable overrides:
+
+- `build/build.sh` & `build/mingw.cmake`: `LIBJXL_SRC`, `MOZJPEG_SRC`, `BUILD_DIR`, `MINGW_PREFIX`, `TOOLCHAIN_FILE`, `BIN_DIR`, `JOBS` (plus `SKIP_LIBJXL=1`, `SKIP_MOZJPEG=1`, `SKIP_PPDATE=1`).
+- `build/pack.sh`: `ELECTRON_ZIP`, `OUT_DIR`, `BIN_DIR`, `APP_NAME`, `APP_VERSION`, `DIST_ZIP`, `ASAR_BIN`.
+- Benchmark helpers (`build/perf.js`, `build/tune.js`, `build/fixed.py`): `PIXELPRESS_BINMAP`, `LIBJXL_TOOLS_DIR`, `MOZJPEG_BUILD_DIR`, `DIR`, `SAMPLES_DIR` / `ORIG_DIR` / `MINI_DIR`, `OUT_DIR` / `TUNE_DIR`.
 
 ## Tests
 
 ```
-node tests/run_tests.js          # regression suite
+npm test                         # standalone test suites (audit_fixes, engine_unit, heic_unit, renderer_contract, repo_config; no external binaries or corpus needed)
+npm run lint:syntax              # syntax-check JS files across src/ (incl. src/engine/), tests/, and build/
+node tests/audit_fixes_test.js   # standalone audit regression tests
+node tests/run_tests.js          # full corpus regression suite
 node tests/undo_cli_test.js      # undo, folder structure, command line
 node tests/win_audit_test.js     # header parsing, dates, packing, Windows specifics
 node tests/stress_test.js <dir>  # stop mid-batch, full disk, name clashes, odd names (needs 12+ JPEGs)

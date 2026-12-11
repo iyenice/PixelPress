@@ -2,15 +2,15 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' file: data:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' file: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
 <title>PixelPress</title>
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
 <div class="app">
-  <aside class="side">
+  <aside class="side" aria-label="Optimization settings">
     <div class="brand">
-      <div class="logo">P</div>
+      <div class="logo" aria-hidden="true">P</div>
       <div>
         <div class="brand-name">PixelPress</div>
         <div class="brand-sub">Perceptual image optimizer</div>
@@ -19,29 +19,29 @@
 
     <section>
       <h3>Mode</h3>
-      <div class="seg" id="modeSeg">
-        <button data-v="smart" class="on">Smart (perceptual)</button>
-        <button data-v="lossless">Lossless only</button>
+      <div class="seg" id="modeSeg" role="group" aria-label="Compression mode">
+        <button type="button" data-v="smart" class="on" aria-pressed="true">Smart (perceptual)</button>
+        <button type="button" data-v="lossless" aria-pressed="false">Lossless only</button>
       </div>
 
       <div id="smartBox">
-        <label class="lbl" title="Each encoder is tuned per photo to just meet the score, while also keeping fine grain and passing a Butteraugli check on the riskiest areas. The smallest passing file wins.">Quality target <span class="hint">SSIMULACRA2 score</span></label>
-        <div class="presets" id="targetPresets">
-          <button data-v="80" class="on" title="JPEGmini-level quality: SSIMULACRA2 80 + grain floor + Butteraugli check">Auto<small>80</small></button>
-          <button data-v="85">High<small>85</small></button>
-          <button data-v="90">Strict<small>90</small></button>
-          <button data-v="75">Web<small>75</small></button>
+        <label class="lbl" for="target" title="Each encoder is tuned per photo to just meet the score, while also keeping fine grain and passing a Butteraugli check on the riskiest areas. The smallest passing file wins.">Quality target <span class="hint">SSIMULACRA2 score</span></label>
+        <div class="presets" id="targetPresets" role="group" aria-label="Quality presets">
+          <button type="button" data-v="80" class="on" aria-pressed="true" title="JPEGmini-level quality: SSIMULACRA2 80 + grain floor + Butteraugli check">Auto<small>80</small></button>
+          <button type="button" data-v="85" aria-pressed="false">High<small>85</small></button>
+          <button type="button" data-v="90" aria-pressed="false">Strict<small>90</small></button>
+          <button type="button" data-v="75" aria-pressed="false">Web<small>75</small></button>
         </div>
         <div class="row">
           <input type="range" id="target" min="60" max="95" step="1" value="80">
           <span class="val" id="targetVal">80</span>
         </div>
         <label class="lbl">Speed</label>
-        <div class="seg" id="speedSeg">
-          <button data-v="instant" class="on">Instant</button>
-          <button data-v="fast">Fast</button>
-          <button data-v="balanced">Balanced</button>
-          <button data-v="max">Maximum</button>
+        <div class="seg" id="speedSeg" role="group" aria-label="Optimization speed">
+          <button type="button" data-v="instant" class="on" aria-pressed="true">Instant</button>
+          <button type="button" data-v="fast" aria-pressed="false">Fast</button>
+          <button type="button" data-v="balanced" aria-pressed="false">Balanced</button>
+          <button type="button" data-v="max" aria-pressed="false">Maximum</button>
         </div>
         <p class="note" id="speedNote"></p>
       </div>
@@ -57,12 +57,12 @@
         <label class="chk"><input type="checkbox" data-fmt="avif"> <b>AVIF</b> <span class="tag t2">.avif</span></label>
         <label class="chk"><input type="checkbox" data-fmt="jxl"> <b>JPEG XL</b> <span class="tag t3">.jxl</span></label>
       </div>
-      <div class="presets mini" id="fmtPresets">
-        <button data-p="compat">Universal</button>
-        <button data-p="web">Web</button>
-        <button data-p="all">Max savings</button>
+      <div class="presets mini" id="fmtPresets" role="group" aria-label="Format presets">
+        <button type="button" data-p="compat">Universal</button>
+        <button type="button" data-p="web">Web</button>
+        <button type="button" data-p="all">Max savings</button>
       </div>
-      <label class="lbl">Prefer compatible formats unless a newer one saves at least <span class="val" id="marginVal">10%</span></label>
+      <label class="lbl" for="margin">Prefer compatible formats unless a newer one saves at least <span class="val" id="marginVal">10%</span></label>
       <input type="range" id="margin" min="0" max="40" step="1" value="10" class="full">
       <label class="chk"><input type="checkbox" id="pngLossy"> Allow lossy encoding for PNGs</label>
       <label class="chk"><input type="checkbox" id="heicAlwaysConvert"> Convert HEIC to JPEG even if larger</label>
@@ -70,12 +70,12 @@
 
     <section>
       <h3>Save to</h3>
-      <select id="outputMode">
+      <select id="outputMode" aria-label="Save output destination">
         <option value="sub">"compressed" folder next to originals</option>
         <option value="folder">Choose a folder…</option>
         <option value="overwrite">Replace originals (originals to Recycle Bin)</option>
       </select>
-      <div id="outFolder" class="outfolder" hidden></div>
+      <div id="outFolder" class="outfolder" role="button" tabindex="0" aria-label="Change output folder" hidden></div>
     </section>
 
     <details>
@@ -91,15 +91,15 @@
       <label class="chk"><input type="checkbox" id="chroma444"> Full color resolution for JPEG (4:4:4)</label>
       <label class="chk"><input type="checkbox" id="autoRotate" checked> Auto-rotate (turn pixels upright, EXIF orientation = 1)</label>
       <label class="chk"><input type="checkbox" id="keepDates" checked> Keep original file dates</label>
-      <label class="lbl">Keep original if saving is under <span class="val" id="minSavVal">5%</span></label>
+      <label class="lbl" for="minSavings">Keep original if saving is under <span class="val" id="minSavVal">5%</span></label>
       <input type="range" id="minSavings" min="0" max="20" step="1" value="5" class="full">
-      <label class="lbl">Don't re-compress JPEGs below quality <span class="hint">0 = off</span> <span class="val" id="skipQVal">75</span></label>
+      <label class="lbl" for="skipBelowQuality">Don't re-compress JPEGs below quality <span class="hint">0 = off</span> <span class="val" id="skipQVal">75</span></label>
       <input type="range" id="skipBelowQuality" min="0" max="90" step="5" value="75" class="full">
-      <label class="lbl">Parallel jobs <span class="val" id="threadsVal">4</span></label>
+      <label class="lbl" for="threads">Parallel jobs <span class="val" id="threadsVal">4</span></label>
       <input type="range" id="threads" min="1" max="8" step="1" value="4" class="full">
-      <label class="lbl">AVIF speed <span class="hint">0 slowest/best · 10 fastest</span> <span class="val" id="avifVal">6</span></label>
+      <label class="lbl" for="avifSpeed">AVIF speed <span class="hint">0 slowest/best · 10 fastest</span> <span class="val" id="avifVal">6</span></label>
       <input type="range" id="avifSpeed" min="0" max="10" step="1" value="6" class="full">
-      <label class="lbl">PNG optimization level <span class="val" id="oxVal">3</span></label>
+      <label class="lbl" for="oxLevel">PNG optimization level <span class="val" id="oxVal">3</span></label>
       <input type="range" id="oxLevel" min="1" max="6" step="1" value="3" class="full">
     </details>
 
@@ -108,32 +108,32 @@
 
   <main class="main">
     <div class="toolbar">
-      <div class="tabs" id="tabs">
-        <button data-v="batch" class="on">Batch</button>
-        <button data-v="single">Single image</button>
+      <div class="tabs" id="tabs" role="tablist" aria-label="Workspace view">
+        <button type="button" data-v="batch" class="on" role="tab" aria-selected="true" aria-controls="batchView">Batch</button>
+        <button type="button" data-v="single" role="tab" aria-selected="false" aria-controls="singleView">Single image</button>
       </div>
       <div class="spacer"></div>
       <div id="batchTools" class="tools">
-        <button id="addFiles" class="btn">Add images</button>
-        <button id="addFolder" class="btn">Add folder</button>
-        <button id="undo" class="btn ghost" hidden title="Put everything back as it was before the last batch">Undo last batch</button>
-        <button id="clear" class="btn ghost">Clear</button>
-        <button id="cancel" class="btn ghost" hidden>Stop</button>
-        <button id="start" class="btn primary" disabled>Optimize</button>
+        <button type="button" id="addFiles" class="btn">Add images</button>
+        <button type="button" id="addFolder" class="btn">Add folder</button>
+        <button type="button" id="undo" class="btn ghost" hidden title="Put everything back as it was before the last batch">Undo last batch</button>
+        <button type="button" id="clear" class="btn ghost">Clear</button>
+        <button type="button" id="cancel" class="btn ghost" hidden>Stop</button>
+        <button type="button" id="start" class="btn primary" disabled>Optimize</button>
       </div>
       <div id="singleTools" class="tools" hidden>
-        <button id="sOpen" class="btn">Open image</button>
-        <button id="sRerun" class="btn" disabled>Re-analyze</button>
-        <button id="sSaveAs" class="btn" disabled>Save as…</button>
-        <button id="sSave" class="btn primary" disabled>Save</button>
+        <button type="button" id="sOpen" class="btn">Open image</button>
+        <button type="button" id="sRerun" class="btn" disabled>Re-analyze</button>
+        <button type="button" id="sSaveAs" class="btn" disabled>Save as…</button>
+        <button type="button" id="sSave" class="btn primary" disabled>Save</button>
       </div>
     </div>
 
     <!-- ============ BATCH ============ -->
-    <div id="batchView" class="view">
+    <div id="batchView" class="view" role="tabpanel">
       <div class="statstrip">
         <div class="card">
-          <div class="card-h">This batch <span id="bState" class="hint"></span></div>
+          <div class="card-h">This batch <span id="bState" class="hint" aria-live="polite"></span></div>
           <div class="big"><span id="bSaved">—</span><small id="bPct"></small></div>
           <div class="card-sub" id="bSub">Drop images to start</div>
           <div class="enc-bars" id="bWins"></div>
@@ -147,19 +147,19 @@
           <div class="kv"><span>Time</span><b id="bTime">—</b></div>
         </div>
         <div class="card">
-          <div class="card-h">All time <button id="resetAll" class="linkbtn" title="Reset all-time statistics">reset</button></div>
+          <div class="card-h">All time <button type="button" id="resetAll" class="linkbtn" title="Reset all-time statistics">reset</button></div>
           <div class="big"><span id="aSaved">0 B</span><small id="aPct"></small></div>
           <div class="kv"><span>Images optimized</span><b id="aImages">0</b></div>
           <div class="kv"><span>Batches</span><b id="aBatches">0</b></div>
           <div class="kv"><span>Processed</span><b id="aBefore">0 B</b></div>
-          <button id="histBtn" class="linkbtn">Batch history ▾</button>
+          <button type="button" id="histBtn" class="linkbtn" aria-expanded="false" aria-controls="history">Batch history ▾</button>
         </div>
       </div>
       <div id="history" class="history" hidden></div>
 
       <div id="drop" class="drop">
         <div class="drop-inner">
-          <div class="drop-icon">⤓</div>
+          <div class="drop-icon" aria-hidden="true">⤓</div>
           <div class="drop-title">Drop photos or folders anywhere</div>
           <div class="drop-sub">JPG · HEIC · PNG — same resolution, visually identical, EXIF kept</div>
         </div>
@@ -177,17 +177,17 @@
       <footer class="foot">
         <div class="bar"><div id="barFill"></div></div>
         <div class="stats">
-          <span id="statFiles">0 files</span>
+          <span id="statFiles" aria-live="polite">0 files</span>
           <span id="statSaved"></span>
         </div>
       </footer>
     </div>
 
     <!-- ============ SINGLE ============ -->
-    <div id="singleView" class="view" hidden>
+    <div id="singleView" class="view" role="tabpanel" hidden>
       <div id="sDrop" class="drop">
         <div class="drop-inner">
-          <div class="drop-icon">◧</div>
+          <div class="drop-icon" aria-hidden="true">◧</div>
           <div class="drop-title">Drop one image to analyze</div>
           <div class="drop-sub">Every enabled encoder is tuned to your target. Compare the results, pick one, save.</div>
         </div>
@@ -198,15 +198,16 @@
             <span id="sName" class="sname"></span>
             <span class="cmp-tag">◀ Original</span>
             <span class="cmp-tag" id="sRightTag">Result ▶</span>
-            <button id="sZoom" class="btn ghost">100%</button>
+            <button type="button" id="sZoom" class="btn ghost" aria-pressed="false">100%</button>
           </div>
-          <div id="sStage" class="cmp-stage">
+          <div id="sStage" class="cmp-stage" tabindex="0" role="slider" aria-label="Single image comparison split" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
             <div class="cmp-inner" id="sInner">
               <img id="sBase" alt="result">
               <div class="cmp-clip" id="sClip"><img id="sTop" alt="original"></div>
               <div class="cmp-line" id="sLine"></div>
             </div>
-            <div id="sBusy" class="busy" hidden><div class="spin"></div><div id="sStageTxt">Analyzing…</div></div>
+            <div id="sPreviewErr" class="cmp-err" hidden role="alert"></div>
+            <div id="sBusy" class="busy" role="status" aria-live="polite" hidden><div class="spin" aria-hidden="true"></div><div id="sStageTxt">Analyzing…</div></div>
           </div>
         </div>
         <div class="results">
@@ -214,8 +215,8 @@
             <div><b id="sOrigSize"></b><span class="hint"> original</span></div>
             <div class="hint" id="sTargetInfo"></div>
           </div>
-          <div id="sList" class="res-list"></div>
-          <div id="sErr" class="err"></div>
+          <div id="sList" class="res-list" role="listbox" aria-label="Encoder candidates"></div>
+          <div id="sErr" class="err" role="alert" aria-live="polite"></div>
           <div class="hint res-foot">★ = automatic pick. Click a result to preview it. "Save" uses the Save-to setting; "Save as…" asks where.</div>
         </div>
       </div>
@@ -223,22 +224,23 @@
   </main>
 </div>
 
-<div id="detail" class="detail" hidden></div>
+<div id="detail" class="detail" role="dialog" aria-label="Encoder details" hidden></div>
 
-<div id="cmp" class="cmp" hidden>
+<div id="cmp" class="cmp" role="dialog" aria-modal="true" aria-labelledby="cmpTitle" hidden>
   <div class="cmp-head">
     <span id="cmpTitle"></span>
     <span class="cmp-tag">◀ Original</span>
     <span class="cmp-tag">Optimized ▶</span>
-    <button id="cmpZoom" class="btn ghost">100%</button>
-    <button id="cmpClose" class="btn ghost">Close ✕</button>
+    <button type="button" id="cmpZoom" class="btn ghost" aria-pressed="false">100%</button>
+    <button type="button" id="cmpClose" class="btn ghost" aria-label="Close comparison">Close ✕</button>
   </div>
-  <div id="cmpStage" class="cmp-stage">
+  <div id="cmpStage" class="cmp-stage" tabindex="0" role="slider" aria-label="Comparison split" aria-valuemin="0" aria-valuemax="100" aria-valuenow="50">
     <div class="cmp-inner" id="cmpInner">
       <img id="cmpBase" alt="optimized">
       <div class="cmp-clip" id="cmpClip"><img id="cmpTop" alt="original"></div>
       <div class="cmp-line" id="cmpLine"></div>
     </div>
+    <div id="cmpErr" class="cmp-err" hidden role="alert"></div>
   </div>
 </div>
 

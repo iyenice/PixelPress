@@ -6,7 +6,17 @@
   "main": "src/main.js",
   "author": "Ilker Yenice",
   "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "test": "node tests/audit_fixes_test.js && node tests/engine_unit_test.js && node tests/heic_unit_test.js && node tests/renderer_contract_test.js && node tests/repo_config_test.js",
+    "lint:syntax": "node -e \"const fs=require('fs'),path=require('path'),cp=require('child_process');const walk=(d,rec)=>fs.existsSync(d)?fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>{const p=path.join(d,e.name);return e.isDirectory()?(rec?walk(p,true):[]):(/\\.m?js$/.test(e.name)?[p]:[]);}):[];const files=[...walk('src',true),...walk('tests',false),...walk('build',false)];for(const f of files){cp.execFileSync(process.execPath,['--check',f],{stdio:'inherit'});}console.log('Syntax OK ('+files.length+' files)');\""
+  },
   "dependencies": {
     "libheif-js": "^1.19.8"
+  },
+  "devDependencies": {
+    "@electron/asar": "^4.3.4",
+    "electron": "^45.7.0",
+    "resedit": "^3.1.1"
   }
 }

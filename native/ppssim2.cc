@@ -30,7 +30,9 @@ Design:
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <utility>
+#include <vector>
 
 #include "lib/jxl/base/compiler_specific.h"
 #include "lib/jxl/base/printf_macros.h"
@@ -54,6 +56,9 @@ const float kC2 = 0.0009f;
 const int kNumScales = 6;
 
 StatusOr<Image3F> Downsample(const Image3F& in, size_t fx, size_t fy) {
+  if (in.xsize() == 0 || in.ysize() == 0 || fx == 0 || fy == 0) {
+    return JXL_FAILURE("Invalid downsample dimensions");
+  }
   const size_t out_xsize = (in.xsize() + fx - 1) / fx;
   const size_t out_ysize = (in.ysize() + fy - 1) / fy;
   JXL_ASSIGN_OR_RETURN(
@@ -139,7 +144,12 @@ double quartic(double x) {
 }
 void SSIMMap(const Image3F& m1, const Image3F& m2, const Image3F& s11,
              const Image3F& s22, const Image3F& s12, double* plane_averages) {
-  const double onePerPixels = 1.0 / (m1.ysize() * m1.xsize());
+  if (m1.xsize() == 0 || m1.ysize() == 0) {
+    for (size_t c = 0; c < 6; ++c) plane_averages[c] = 0.0;
+    return;
+  }
+  const double onePerPixels =
+      1.0 / (static_cast<double>(m1.ysize()) * static_cast<double>(m1.xsize()));
   for (size_t c = 0; c < 3; ++c) {
     double sum1[2] = {0.0};
     for (size_t y = 0; y < m1.ysize(); ++y) {
@@ -173,7 +183,8 @@ void SSIMMap(const Image3F& m1, const Image3F& m2, const Image3F& s11,
 
         // Use 1 - SSIM' so it becomes an error score instead of a quality
         // index. This makes it make sense to compute an L_4 norm.
-        double d = 1.0 - (num_m * num_s / denom_s);
+        double d = std::abs(denom_s) > 1e-12f ? (1.0 - (num_m * num_s / denom_s)) : 0.0;
+        if (!std::isfinite(d)) d = 0.0;
         d = std::max(d, 0.0);
         sum1[0] += d;
         sum1[1] += quartic(d);
@@ -186,7 +197,12 @@ void SSIMMap(const Image3F& m1, const Image3F& m2, const Image3F& s11,
 
 void EdgeDiffMap(const Image3F& img1, const Image3F& mu1, const Image3F& img2,
                  const Image3F& mu2, double* plane_averages) {
-  const double onePerPixels = 1.0 / (img1.ysize() * img1.xsize());
+  if (img1.xsize() == 0 || img1.ysize() == 0) {
+    for (size_t c = 0; c < 12; ++c) plane_averages[c] = 0.0;
+    return;
+  }
+  const double onePerPixels =
+      1.0 / (static_cast<double>(img1.ysize()) * static_cast<double>(img1.xsize()));
   for (size_t c = 0; c < 3; ++c) {
     double sum1[4] = {0.0};
     for (size_t y = 0; y < img1.ysize(); ++y) {
@@ -245,15 +261,26 @@ void MakePositiveXYB(Image3F& img) {
 }
 
 void AlphaBlend(ImageBundle& img, float bg) {
-  for (size_t y = 0; y < img.ysize(); ++y) {
+  if (!img.HasColor() || !img.HasAlpha() || !img.alpha()) return;
+  const size_t W = std::min(img.xsize(), img.alpha()->xsize());
+  const size_t H = std::min(img.ysize(), img.alpha()->ysize());
+  const bool gray = img.IsGray();
+  for (size_t y = 0; y < H; ++y) {
     float* JXL_RESTRICT r = img.color()->PlaneRow(0, y);
     float* JXL_RESTRICT g = img.color()->PlaneRow(1, y);
     float* JXL_RESTRICT b = img.color()->PlaneRow(2, y);
     const float* JXL_RESTRICT a = img.alpha()->Row(y);
-    for (size_t x = 0; x < img.xsize(); ++x) {
-      r[x] = a[x] * r[x] + (1.f - a[x]) * bg;
-      g[x] = a[x] * g[x] + (1.f - a[x]) * bg;
-      b[x] = a[x] * b[x] + (1.f - a[x]) * bg;
+    if (gray) {
+      for (size_t x = 0; x < W; ++x) {
+        float v = a[x] * r[x] + (1.f - a[x]) * bg;
+        r[x] = g[x] = b[x] = v;
+      }
+    } else {
+      for (size_t x = 0; x < W; ++x) {
+        r[x] = a[x] * r[x] + (1.f - a[x]) * bg;
+        g[x] = a[x] * g[x] + (1.f - a[x]) * bg;
+        b[x] = a[x] * b[x] + (1.f - a[x]) * bg;
+      }
     }
   }
 }
@@ -397,8 +424,9 @@ double Msssim::Score() const {
   size_t i = 0;
   char ch[] = "XYB";
   const bool verbose = false;
+  const size_t num_scales = std::min<size_t>(scales.size(), kNumScales);
   for (size_t c = 0; c < 3; ++c) {
-    for (size_t scale = 0; scale < scales.size(); ++scale) {
+    for (size_t scale = 0; scale < num_scales; ++scale) {
       for (size_t n = 0; n < 2; n++) {
 #ifdef SSIMULACRA2_OUTPUT_RAW_SCORES_FOR_WEIGHT_TUNING
         printf("%.12f,%.12f,%.12f,", scales[scale].avg_ssim[c * 2 + n],
@@ -445,6 +473,15 @@ double Msssim::Score() const {
 
 StatusOr<Msssim> ComputeSSIMULACRA2(const ImageBundle& orig,
                                     const ImageBundle& dist, float bg) {
+  if (!orig.HasColor() || !dist.HasColor()) {
+    return JXL_FAILURE("Missing color planes for SSIMULACRA2");
+  }
+  if (orig.xsize() != dist.xsize() || orig.ysize() != dist.ysize()) {
+    return JXL_FAILURE("Images have different dimensions");
+  }
+  if (orig.xsize() < 8 || orig.ysize() < 8) {
+    return JXL_FAILURE("Image too small for SSIMULACRA2 (minimum 8x8)");
+  }
   JxlMemoryManager* memory_manager = jpegxl::tools::NoMemoryManager();
   Msssim msssim;
 
@@ -545,12 +582,11 @@ struct Ssim2Reference {
   size_t xsize = 0, ysize = 0;
 };
 
-static Status BlurInto(Blur* b, const Image3F& in, Image3F* out) {
-  JXL_ASSIGN_OR_RETURN(*out, (*b)(in));
-  return true;
-}
-
 StatusOr<std::unique_ptr<Ssim2Reference>> PrepareSsim2Reference(const ImageBundle& orig) {
+  if (!orig.HasColor()) return JXL_FAILURE("Missing color planes");
+  if (orig.xsize() < 8 || orig.ysize() < 8) {
+    return JXL_FAILURE("Image too small for SSIMULACRA2 (minimum 8x8)");
+  }
   JxlMemoryManager* mm = jpegxl::tools::NoMemoryManager();
   auto ref = jxl::make_unique<Ssim2Reference>();
   ref->xsize = orig.xsize(); ref->ysize = orig.ysize();
@@ -586,6 +622,10 @@ static Status ScorePlane(const RefScale& rs, const Image3F& img2, size_t c,
                          double* ssim_avg /*2*/, double* edge_avg /*4*/) {
   JxlMemoryManager* mm = jpegxl::tools::NoMemoryManager();
   const size_t W = img2.xsize(), H = img2.ysize();
+  if (W == 0 || H == 0 || rs.img1.xsize() != W || rs.img1.ysize() != H ||
+      rs.mu1.xsize() != W || rs.mu1.ysize() != H) {
+    return JXL_FAILURE("ScorePlane dimension mismatch");
+  }
   JXL_ASSIGN_OR_RETURN(Blur blur, Blur::Create(W, H));
   JXL_ASSIGN_OR_RETURN(ImageF mul, ImageF::Create(mm, W, H));
   JXL_ASSIGN_OR_RETURN(ImageF sigma2, ImageF::Create(mm, W, H));
@@ -604,7 +644,7 @@ static Status ScorePlane(const RefScale& rs, const Image3F& img2, size_t c,
   JXL_RETURN_IF_ERROR(blur.BlurPlane(img2.Plane(c), &mu2));
   // Low-memory mode: sigma1_sq for this plane is recomputed (identical maths).
   ImageF s11;
-  const bool have_s11 = rs.sigma1_sq.xsize() == W;
+  const bool have_s11 = rs.sigma1_sq.xsize() == W && rs.sigma1_sq.ysize() == H;
   if (!have_s11) {
     for (size_t y = 0; y < H; ++y) {
       const float* r1 = rs.img1.ConstPlaneRow(c, y); float* m = mul.Row(y);
@@ -613,7 +653,8 @@ static Status ScorePlane(const RefScale& rs, const Image3F& img2, size_t c,
     JXL_ASSIGN_OR_RETURN(s11, ImageF::Create(mm, W, H));
     JXL_RETURN_IF_ERROR(blur.BlurPlane(mul, &s11));
   }
-  const double onePerPixels = 1.0 / (W * H);
+  const double onePerPixels =
+      1.0 / (static_cast<double>(W) * static_cast<double>(H));
   double s[2] = {0, 0}, e[4] = {0, 0, 0, 0};
   for (size_t y = 0; y < H; ++y) {
     const float* row_m1 = rs.mu1.ConstPlaneRow(c, y);
@@ -629,7 +670,8 @@ static Status ScorePlane(const RefScale& rs, const Image3F& img2, size_t c,
       float num_m = 1.0 - (mu1 - mu2v) * (mu1 - mu2v);
       float num_s = 2 * (row_s12[x] - mu12) + kC2;
       float denom_s = (row_s11[x] - mu11) + (row_s22[x] - mu22) + kC2;
-      double d = 1.0 - (num_m * num_s / denom_s);
+      double d = std::abs(denom_s) > 1e-12f ? (1.0 - (num_m * num_s / denom_s)) : 0.0;
+      if (!std::isfinite(d)) d = 0.0;
       d = std::max(d, 0.0);
       s[0] += d; s[1] += quartic(d);
       double d1 = (1.0 + std::abs(row2[x] - row_m2[x])) / (1.0 + std::abs(row1[x] - row_m1[x])) - 1.0;
@@ -645,6 +687,11 @@ static Status ScorePlane(const RefScale& rs, const Image3F& img2, size_t c,
 
 // `dist` is consumed (transformed in place) to avoid a full-size copy.
 StatusOr<Msssim> ComputeSSIMULACRA2CachedInPlace(const Ssim2Reference& ref, ImageBundle& dist2, int threads) {
+  if (!dist2.HasColor()) return JXL_FAILURE("Missing color planes");
+  if (ref.scales.empty()) return JXL_FAILURE("Empty reference");
+  if (dist2.xsize() != ref.xsize || dist2.ysize() != ref.ysize) {
+    return JXL_FAILURE("Images have different dimensions");
+  }
   JxlMemoryManager* mm = jpegxl::tools::NoMemoryManager();
   Msssim msssim;
   dist2.ClearExtraChannels();
@@ -663,10 +710,14 @@ StatusOr<Msssim> ComputeSSIMULACRA2CachedInPlace(const Ssim2Reference& ref, Imag
     double sa[3][2], ea[3][4];
     int nt = std::max(1, std::min(3, threads));
     for (size_t c0 = 0; c0 < 3; c0 += nt) {
-      std::vector<std::thread> pool;
-      for (size_t c = c0; c < std::min<size_t>(3, c0 + nt); ++c)
-        pool.emplace_back([&, c] { st[c] = ScorePlane(rs, img2, c, sa[c], ea[c]); });
-      for (auto& t : pool) t.join();
+      if (nt == 1) {
+        st[c0] = ScorePlane(rs, img2, c0, sa[c0], ea[c0]);
+      } else {
+        std::vector<std::thread> pool;
+        for (size_t c = c0; c < std::min<size_t>(3, c0 + nt); ++c)
+          pool.emplace_back([&, c] { st[c] = ScorePlane(rs, img2, c, sa[c], ea[c]); });
+        for (auto& t : pool) t.join();
+      }
     }
     for (size_t c = 0; c < 3; ++c) {
       JXL_RETURN_IF_ERROR(st[c]);
