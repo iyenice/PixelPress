@@ -56,10 +56,17 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1240, height: 800, minWidth: 960, minHeight: 620,
     backgroundColor: '#0f1115', title: 'PixelPress', autoHideMenuBar: true, icon: path.join(__dirname, 'icon.png'),
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false },
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.loadFile(path.join(__dirname, 'index.html'));
 }
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (e) { return !!(e && e.code === 'EPERM'); }
+}
+const mkWorkDir = () => fsp.mkdtemp(path.join(os.tmpdir(), `pixelpress-${process.pid}-`));
 function logLine(t) {
   if (process.env.PIXELPRESS_TEST) return;
   try {
@@ -68,11 +75,19 @@ function logLine(t) {
     fs.appendFileSync(f, `${new Date().toISOString()} ${t}\n`);
   } catch {}
 }
-/** Work folders left in %TEMP% by a crash or power cut (only one instance runs, so all are stale). */
+/** Work folders left in %TEMP% by a crash or power cut. Skips non-directories and folders
+ *  owned by a still-running CLI/GUI process (pixelpress-<pid>-*). */
 function cleanStaleTemp() {
   try {
     for (const n of fs.readdirSync(os.tmpdir())) {
-      if (/^pixelpress-/.test(n)) { try { fs.rmSync(path.join(os.tmpdir(), n), { recursive: true, force: true }); } catch {} }
+      if (!/^pixelpress-/.test(n)) continue;
+      const full = path.join(os.tmpdir(), n);
+      let st;
+      try { st = fs.lstatSync(full); } catch { continue; }
+      if (!st.isDirectory()) continue;
+      const m = /^pixelpress-(\d+)-/.exec(n);
+      if (m && isPidAlive(Number(m[1]))) continue;
+      try { fs.rmSync(full, { recursive: true, force: true }); } catch {}
     }
   } catch {}
 }
@@ -110,16 +125,27 @@ app.on('window-all-closed', () => { if (!IS_CLI) app.quit(); });
 
 // ---------------------------------------------------------------- files
 const BACKUP_DIR = 'PixelPress originals';
+const pathKey = (p) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
 async function expandPaths(paths) {
   const files = [];
+  const seenFiles = new Set();
+  const seenDirs = new Set();
   async function walk(p, top) {
     let st;
     try { st = await fsp.stat(p); } catch { return; }
     if (st.isDirectory()) {
       const name = path.basename(p).toLowerCase();
       if (name === BACKUP_DIR.toLowerCase() || (!top && name === 'compressed')) return; // our own output / backup folders
-      for (const e of await fsp.readdir(p)) await walk(path.join(p, e), false);
+      const real = pathKey(await fsp.realpath(p).catch(() => p));
+      if (seenDirs.has(real)) return;
+      seenDirs.add(real);
+      let entries;
+      try { entries = await fsp.readdir(p); } catch { return; }
+      for (const e of entries) await walk(path.join(p, e), false);
     } else if (INPUT_EXT.has(path.extname(p).toLowerCase())) {
+      const fk = pathKey(p);
+      if (seenFiles.has(fk)) return;
+      seenFiles.add(fk);
       // rel: sub-path below the dropped folder (incl. its own name), used to mirror the folder
       // tree inside a chosen output folder. Files dropped directly have none.
       files.push({ path: p, size: st.size, rel: root ? path.relative(path.dirname(root), path.dirname(p)) : '' });
@@ -412,15 +438,40 @@ async function rotateSecondaries(mpf, o, tmp) {
   }
   return out;
 }
+function extractApp14(buf) {
+  const j = jpegSegments(buf);
+  return j ? j.segs.filter((s) => segIs(s, 0xee, 'Adobe')) : [];
+}
+function spliceApp14(jpgBuf, app14) {
+  if (!app14 || !app14.length) return jpgBuf;
+  const j = jpegSegments(jpgBuf);
+  if (!j || j.segs.some((s) => segIs(s, 0xee, 'Adobe'))) return jpgBuf;
+  let at = 0;
+  while (at < j.segs.length && j.segs[at].marker >= 0xe0 && j.segs[at].marker <= 0xef) at++;
+  const segs = j.segs.slice();
+  segs.splice(at, 0, ...app14);
+  return Buffer.concat([Buffer.from([0xff, 0xd8]), ...segs.map((s) => s.buf), j.rest]);
+}
+function extractPngMeta(segs) {
+  if (!segs || !segs.length) return null;
+  const exifSeg = segs.find((s) => segIs(s, 0xe1, 'Exif\0'));
+  const xmpSeg = segs.find((s) => segIs(s, 0xe1, 'http://ns.adobe.com/xap/1.0/\0'));
+  const exifTiff = exifSeg && exifSeg.buf.length > 18 ? exifSeg.buf.subarray(10) : null;
+  const xmp = xmpSeg && xmpSeg.buf.length > 33 ? xmpSeg.buf.subarray(33) : null;
+  return exifTiff || xmp ? { exifTiff, xmp } : null;
+}
 /** Android Ultra HDR keeps the gain map's byte length in the main XMP (GContainer). */
 function fixContainerLengths(segs, secondaries) {
   return segs.map((s) => {
     if (!segIs(s, 0xe1, 'http://ns.adobe.com/xap/1.0/\0') || !/Item:Length/.test(s.buf.toString('latin1'))) return s;
     let n = 0;
-    const body = s.buf.subarray(4).toString('latin1').replace(/<rdf:li[^>]*?>[\s\S]*?<\/rdf:li>|<rdf:li[^>]*?\/>/g, (li) => {
-      if (!/Item:Semantic="(GainMap|Depth|Confidence)"/.test(li)) return li;
+    const body = s.buf.subarray(4).toString('latin1').replace(/<rdf:li[^>]*?\/>|<rdf:li[^>]*?>[\s\S]*?<\/rdf:li>/g, (li) => {
+      if (!/Item:Semantic=["'](GainMap|Depth|Confidence)["']|<Item:Semantic>\s*(GainMap|Depth|Confidence)\s*<\/Item:Semantic>/.test(li)) return li;
       const sec = secondaries[n++];
-      return sec ? li.replace(/Item:Length="\d+"/, `Item:Length="${sec.length}"`) : li;
+      if (!sec) return li;
+      return li
+        .replace(/(Item:Length=["'])\d+(["'])/, `$1${sec.length}$2`)
+        .replace(/(<Item:Length>)\s*\d+\s*(<\/Item:Length>)/, `$1${sec.length}$2`);
     });
     const b = Buffer.from(body, 'latin1');
     if (b.length + 2 > 0xffff) return s;
@@ -468,25 +519,31 @@ function finalizeJpeg(ctx, out) {
 function pngMetaSegments(buf) {
   const zlib = require('zlib');
   const out = [];
-  try {
-    let i = 8;
-    while (i + 12 <= buf.length) {
-      const len = buf.readUInt32BE(i);
-      if (i + 12 + len > buf.length) break;
-      const type = buf.toString('latin1', i + 4, i + 8), d = buf.subarray(i + 8, i + 8 + len);
+  if (!buf || buf.length < 8 || buf.readUInt32BE(0) !== 0x89504e47) return out;
+  let i = 8;
+  while (i + 12 <= buf.length) {
+    const len = buf.readUInt32BE(i);
+    if (i + 12 + len > buf.length) break;
+    const type = buf.toString('latin1', i + 4, i + 8), d = buf.subarray(i + 8, i + 8 + len);
+    if (type === 'IEND') break;
+    try {
       if (type === 'eXIf' && len > 8) {
         const body = Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), d]);
-        if (body.length + 2 <= 0xffff) { const h = Buffer.from([0xff, 0xe1, 0, 0]); h.writeUInt16BE(body.length + 2, 2); out.push({ marker: 0xe1, buf: Buffer.concat([h, body]) }); }
+        if (body.length + 2 <= 0xffff && !out.some((x) => segIs(x, 0xe1, 'Exif\0'))) {
+          const h = Buffer.from([0xff, 0xe1, 0, 0]); h.writeUInt16BE(body.length + 2, 2); out.push({ marker: 0xe1, buf: Buffer.concat([h, body]) });
+        }
       } else if ((type === 'zTXt' || type === 'tEXt' || type === 'iTXt') && /^Raw profile type (exif|APP1)\0/.test(d.toString('latin1', 0, 26))) {
         // ImageMagick/GIMP: "\nexif\n   <len>\n<hex>"
         const z = d.indexOf(0);
         let txt = '';
-        if (type === 'zTXt') txt = zlib.inflateSync(d.subarray(z + 2)).toString('latin1');
-        else if (type === 'tEXt') txt = d.subarray(z + 1).toString('latin1');
-        else {
-          const langEnd = d.indexOf(0, z + 3);
-          const p = langEnd >= 0 ? d.indexOf(0, langEnd + 1) : -1;
-          if (p >= 0) txt = (d[z + 1] ? zlib.inflateSync(d.subarray(p + 1)) : d.subarray(p + 1)).toString('latin1');
+        if (z >= 0) {
+          if (type === 'zTXt' && z + 2 <= d.length) txt = zlib.inflateSync(d.subarray(z + 2)).toString('latin1');
+          else if (type === 'tEXt') txt = d.subarray(z + 1).toString('latin1');
+          else if (type === 'iTXt' && z + 3 <= d.length) {
+            const langEnd = d.indexOf(0, z + 3);
+            const p = langEnd >= 0 ? d.indexOf(0, langEnd + 1) : -1;
+            if (p >= 0) txt = (d[z + 1] ? zlib.inflateSync(d.subarray(p + 1)) : d.subarray(p + 1)).toString('latin1');
+          }
         }
         const lines = txt.split('\n').filter(Boolean);
         let raw = Buffer.from(lines.slice(2).join('').replace(/\s+/g, ''), 'hex');
@@ -503,11 +560,11 @@ function pngMetaSegments(buf) {
         }
       } else if (type === 'iCCP') {
         const z = d.indexOf(0);
-        out.push(...iccSegments(zlib.inflateSync(d.subarray(z + 2))));
-      } else if (type === 'IDAT' || type === 'IEND') break;
-      i += 12 + len;
-    }
-  } catch {}
+        if (z >= 0 && z + 2 <= d.length) out.push(...iccSegments(zlib.inflateSync(d.subarray(z + 2))));
+      }
+    } catch {}
+    i += 12 + len;
+  }
   return out;
 }
 
@@ -580,34 +637,64 @@ function exifUpright(segs, o) {
       const le = ord === 'II';
       const r16 = (p) => (le ? b.readUInt16LE(p) : b.readUInt16BE(p)), r32 = (p) => (le ? b.readUInt32LE(p) : b.readUInt32BE(p));
       const w16 = (p, v) => (le ? b.writeUInt16LE(v, p) : b.writeUInt16BE(v, p)), w32 = (p, v) => (le ? b.writeUInt32LE(v, p) : b.writeUInt32BE(v, p));
-      const walk = (ifd, cb) => { const n = r16(t + ifd); for (let k = 0; k < n; k++) cb(t + ifd + 2 + k * 12); };
+      const walk = (ifd, cb) => {
+        if (t + ifd < t || t + ifd + 2 > b.length) return;
+        const n = r16(t + ifd);
+        for (let k = 0; k < n; k++) {
+          const e = t + ifd + 2 + k * 12;
+          if (e + 12 > b.length) break;
+          cb(e);
+        }
+      };
       let exifIfd = 0;
       const ifd0 = r32(t + 4);
-      walk(ifd0, (e) => { const tag = r16(e); if (tag === 0x0112) w16(e + 8, 1); if (tag === 0x8769) exifIfd = r32(e + 8); });
+      walk(ifd0, (e) => {
+        const tag = r16(e);
+        if (tag === 0x0112) { if (r16(e + 2) === 4) w32(e + 8, 1); else w16(e + 8, 1); }
+        if (tag === 0x8769) exifIfd = r32(e + 8);
+      });
       // Drop the embedded EXIF thumbnail (IFD1): it is stored in the old orientation, and with the
       // tag now 1, Windows Explorer and other viewers would show it sideways or mirrored.
-      w32(t + ifd0 + 2 + r16(t + ifd0) * 12, 0);
+      try {
+        const nextPtr = t + ifd0 + 2 + r16(t + ifd0) * 12;
+        if (nextPtr + 4 <= b.length) w32(nextPtr, 0);
+      } catch {}
       if (exifIfd && o >= 5) {
-        let pw = null, ph = null;
-        walk(exifIfd, (e) => { if (r16(e) === 0xa002) pw = e; if (r16(e) === 0xa003) ph = e; });
-        if (pw && ph) {
-          const get = (e) => (r16(e + 2) === 3 ? r16(e + 8) : r32(e + 8));
-          const put = (e, v) => (r16(e + 2) === 3 ? w16(e + 8, v) : w32(e + 8, v));
-          const a = get(pw), c = get(ph); put(pw, c); put(ph, a);
-        }
+        try {
+          let pw = null, ph = null;
+          walk(exifIfd, (e) => { if (r16(e) === 0xa002) pw = e; if (r16(e) === 0xa003) ph = e; });
+          if (pw && ph) {
+            const get = (e) => (r16(e + 2) === 3 ? r16(e + 8) : r32(e + 8));
+            const put = (e, v) => (r16(e + 2) === 3 ? w16(e + 8, v) : w32(e + 8, v));
+            const a = get(pw), c = get(ph); put(pw, c); put(ph, a);
+          }
+        } catch {}
       }
     } catch { return s; }
     return { marker: s.marker, buf: b };
   });
 }
 
+function pngHasChunkBeforeIdat(buf, target) {
+  if (!buf || buf.length < 26 || buf.readUInt32BE(0) !== 0x89504e47) return false;
+  let i = 8;
+  while (i + 12 <= buf.length) {
+    const len = buf.readUInt32BE(i);
+    if (i + 12 + len > buf.length) break;
+    const type = buf.toString('latin1', i + 4, i + 8);
+    if (type === target) return true;
+    if (type === 'IDAT' || type === 'IEND') break;
+    i += 12 + len;
+  }
+  return false;
+}
 function pngHasAlpha(buf) {
-  if (buf.length < 26 || buf.readUInt32BE(0) !== 0x89504e47) return false;
+  if (!buf || buf.length < 26 || buf.readUInt32BE(0) !== 0x89504e47) return false;
   const ct = buf[25];
   if (ct === 4 || ct === 6) return true;
-  const t = buf.indexOf('tRNS'), d = buf.indexOf('IDAT');
-  return t !== -1 && (d === -1 || t < d);
+  return pngHasChunkBeforeIdat(buf, 'tRNS');
 }
+const pngHasIcc = (buf) => pngHasChunkBeforeIdat(buf, 'iCCP');
 
 /** Decode with Chromium (nativeImage) and write a binary PPM for MozJPEG,
  *  whose old cjpeg build only reads PPM/BMP/Targa. */
@@ -733,6 +820,10 @@ class Scorer {
     // >= 16 GB RAM: 3 workers even for 24-48 MP photos (the memory budget limits concurrency);
     // smaller machines let ppscore pick its low-memory single-worker mode above 16 MP.
     this.proc = spawn(exe('ppscore'), this.bigRam ? [this.refName, '--threads', '3'] : [this.refName], { cwd: this.tmp, windowsHide: true });
+    CHILDREN.add(this.proc);
+    const untrack = () => CHILDREN.delete(this.proc);
+    this.proc.on('close', untrack);
+    this.proc.on('error', untrack);
     this.exited = new Promise((res) => this.proc.on('close', res));
     this.ready = new Promise((res, rej) => { this.queue.push({ res: (l) => {
       const m = /^READY (\d+) (\d+)/.exec(l);
@@ -749,20 +840,30 @@ class Scorer {
         const w = this.queue.shift(); if (w) w.res(line);
       }
     });
+    // Always drain stderr so warnings from libjxl/libpng/lcms can never fill the OS pipe buffer and deadlock.
+    this.errTail = '';
+    if (this.proc.stderr) {
+      this.proc.stderr.on('data', (d) => { this.errTail = (this.errTail + d).slice(-2048); });
+    }
     this.proc.stdin.on('error', () => {});
     const fail = (e) => { this.dead = true; while (this.queue.length) this.queue.shift().rej(e); };
     this.proc.on('error', fail);
     this.proc.on('close', () => fail(new Error('quality checker exited')));
     return this.ready;
   }
-  async score(file, withBa = false) {
+  async score(file, withBa = false, timeoutMs = 10 * 60 * 1000) {
     if (!this.native) return this.scoreCli(file);
     await this.start();
     const t0 = Date.now();
     // ppscore runs 3 blur threads; Butteraugli adds more work. Reserve slots accordingly.
     const line = await slotted(this.threads, () => new Promise((res, rej) => {
       if (this.dead) return rej(new Error('quality checker not running'));
-      this.queue.push({ res, rej });
+      const entry = { res: (v) => { clearTimeout(timer); res(v); }, rej: (e) => { clearTimeout(timer); rej(e); } };
+      const timer = setTimeout(() => {
+        try { this.proc.kill(); } catch {}
+        entry.rej(new Error('quality checker timed out'));
+      }, timeoutMs);
+      this.queue.push(entry);
       this.proc.stdin.write((withBa ? 'BA ' : '') + file + '\n');
     }));
     const p = PROFILE[withBa ? 'score+ba' : 'score'] || (PROFILE[withBa ? 'score+ba' : 'score'] = { n: 0, ms: 0 }); p.n++; p.ms += Date.now() - t0;
@@ -869,7 +970,10 @@ const ENCODERS = {
 // Lossless candidates (score = 100 by construction)
 const LOSSLESS = {
   png: { label: 'PNG (oxipng)', ext: '.png', family: 'png', forPng: true,
-    encode: (ctx, out) => run('oxipng', ['-o', String(Math.min(6, Math.max(0, +ctx.opts.oxipngLevel || 2))), '--strip', 'safe', '--alpha', '-q', '--out', out, ctx.inName], ctx.tmp) },
+    encode: (ctx, out) => {
+      const raw = ctx.opts.oxipngLevel != null && Number.isFinite(+ctx.opts.oxipngLevel) ? +ctx.opts.oxipngLevel : 2;
+      return run('oxipng', ['-o', String(Math.min(6, Math.max(0, Math.round(raw)))), '--strip', 'safe', '--alpha', '-q', '--out', out, ctx.inName], ctx.tmp);
+    } },
   jxl: { label: 'JPEG XL lossless', ext: '.jxl', family: 'jxl', forPng: true, forJpeg: true,
     // For JPEG input cjxl does bit-exact, reversible JPEG recompression by default.
     encode: (ctx, out) => run('cjxl', ctx.isJpeg ? [ctx.inName, out, '--quiet'] : [ctx.inName, out, '-d', '0', '-e', '7', '--quiet'], ctx.tmp) },
@@ -1010,9 +1114,10 @@ async function looksLikeGraphic(ctx) {
   const pre = ctx.graphicPnm;
   ctx.graphicPnm = null;
   const cleanup = () => (pre ? fsp.rm(path.join(ctx.tmp, pre), { force: true }).catch(() => {}) : Promise.resolve());
-  if (!ctx.isJpeg || exifMake(ctx.metaSegs)) { await cleanup(); return false; }
+  if ((!ctx.wasJpeg && !ctx.isJpeg) || exifMake(ctx.metaSegs)) { await cleanup(); return false; }
   let pnm = pre;
   if (!pnm || !fs.existsSync(path.join(ctx.tmp, pnm))) {
+    if (!ctx.isJpeg) return false;
     const r = await slotted(1, () => run('djpeg', ['-scale', '1/4', '-pnm', '-outfile', 'g.pnm', ctx.inName], ctx.tmp));
     if (r.code !== 0) return false;
     pnm = 'g.pnm';
@@ -1132,7 +1237,7 @@ async function buildCandidates(file, opts, onStage) {
   const ext = isJpeg ? (/^\.(jpe?g|jfif)$/.test(lowExt) ? rawExt : '.jpg')
     : isHeic ? (HEIC_EXT.has(lowExt) ? rawExt : '.heic')
     : (lowExt === '.png' ? rawExt : '.png');
-  const tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'pixelpress-'));
+  const tmp = await mkWorkDir();
   try { return await buildCandidatesIn(file, opts, onStage, { src, head, isHeic, isJpeg, ext, tmp }); }
   catch (e) { await fsp.rm(tmp, { recursive: true, force: true }).catch(() => {}); throw e; } // never leave temp files behind
 }
@@ -1161,7 +1266,7 @@ const JPEGTRAN_ORIENT = {
 let jpegtranHasRevert = true; // MozJPEG jpegtran needs -revert to skip slow progressive crushing on temp files
 
 async function buildCandidatesIn(file, opts, onStage, { src, head, isHeic, isJpeg, ext, tmp }) {
-  const ctx = { tmp, inName: 'in' + (isJpeg ? '.jpg' : '.png'), isJpeg, isHeic, opts };
+  const ctx = { tmp, inName: 'in' + (isJpeg ? '.jpg' : '.png'), isJpeg, wasJpeg: isJpeg, isHeic, opts };
   ctx.gates = qualityGates(opts);
   ctx.speed = SPEED[opts.speed] || SPEED.balanced;
   if (isJpeg) {
@@ -1221,6 +1326,7 @@ async function buildCandidatesIn(file, opts, onStage, { src, head, isHeic, isJpe
       const rotSec = hasGain ? await rotateSecondaries(ctx.mpf, o, tmp).catch(() => null) : null;
       if (!hasGain || rotSec) {
         let rotatedFast = false;
+        const app14 = isJpeg ? extractApp14(head) : [];
         // Fast path: lossless DCT-domain rotation via jpegtran -perfect (avoids full decode + 72 MB PNG encode).
         if (isJpeg && !ctx.quirk && !jpegNeedsDecode(head) && JPEGTRAN_ORIENT[o]) {
           const rotPath = path.join(tmp, 'rot.jpg');
@@ -1243,6 +1349,13 @@ async function buildCandidatesIn(file, opts, onStage, { src, head, isHeic, isJpe
                 ctx.inName = 'rot.jpg'; ctx.rotated = o; ctx.dims = rd;
                 ctx.metaSegs = exifUpright(ctx.metaSegs, o);
                 if (rotSec) { ctx.mpf.secondaries = rotSec; ctx.metaSegs = fixContainerLengths(ctx.metaSegs, rotSec); }
+                const needNonJpgMeta = !!(opts.formats && (opts.formats.webp || opts.formats.avif || opts.formats.jxl));
+                if (app14.length || needNonJpgMeta) {
+                  let rotBuf = await fsp.readFile(rotPath);
+                  if (app14.length) rotBuf = spliceApp14(rotBuf, app14);
+                  if (needNonJpgMeta && ctx.metaSegs.length) rotBuf = transplantJpegMetadata(ctx.metaSegs, rotBuf);
+                  await fsp.writeFile(rotPath, rotBuf);
+                }
                 rotatedFast = true;
               }
             } catch {}
@@ -1256,14 +1369,19 @@ async function buildCandidatesIn(file, opts, onStage, { src, head, isHeic, isJpe
               const up = orientRaw(readPnm(await fsp.readFile(path.join(tmp, 'raw.pnm'))), o);
               const iccSeg = (ctx.metaSegs || []).filter((x) => segIs(x, 0xe2, 'ICC_PROFILE'));
               const icc = iccSeg.length ? Buffer.concat(iccSeg.slice().sort((a, b) => a.buf[16] - b.buf[16]).map((x) => x.buf.subarray(18))) : null;
-              await fsp.writeFile(path.join(tmp, 'in.png'), heic.encodePNGraw(up.w, up.h, up.c, up.data, icc, 0));
+              ctx.metaSegs = exifUpright(ctx.metaSegs, o);
+              if (rotSec) { ctx.mpf.secondaries = rotSec; ctx.metaSegs = fixContainerLengths(ctx.metaSegs, rotSec); }
+              const pmeta = extractPngMeta(ctx.metaSegs);
+              await fsp.writeFile(path.join(tmp, 'in.png'), heic.encodePNGraw(up.w, up.h, up.c, up.data, icc, 0, pmeta));
+              if (pmeta && pmeta.exifTiff) {
+                await fsp.writeFile(path.join(tmp, 'exif.bin'), Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), pmeta.exifTiff]));
+                ctx.exifFile = 'exif.bin';
+              }
               // MozJPEG and the crop check read a PPM; Instant (Jpegli only) does not need it.
               const needPpm = !ctx.speed.oneShot || opts.instantCheck === true;
               if (needPpm) await fsp.writeFile(path.join(tmp, 'src.ppm'), Buffer.concat([Buffer.from(`${up.c === 1 ? 'P5' : 'P6'}\n${up.w} ${up.h}\n255\n`, 'ascii'), up.data]));
               await fsp.rm(path.join(tmp, 'raw.pnm'), { force: true });
               ctx.inName = 'in.png'; ctx.isJpeg = false; ctx.ppm = needPpm ? 'src.ppm' : null; ctx.rotated = o; ctx.dims = { w: up.w, h: up.h };
-              ctx.metaSegs = exifUpright(ctx.metaSegs, o);
-              if (rotSec) { ctx.mpf.secondaries = rotSec; ctx.metaSegs = fixContainerLengths(ctx.metaSegs, rotSec); }
             } catch (e) { /* unsupported (e.g. CMYK): keep the orientation tag */ }
           }
         }
@@ -1276,7 +1394,12 @@ async function buildCandidatesIn(file, opts, onStage, { src, head, isHeic, isJpe
     const raw = readPnm(await fsp.readFile(path.join(tmp, 'dec.pnm')));
     const iccSeg = (ctx.metaSegs || []).filter((x) => segIs(x, 0xe2, 'ICC_PROFILE'));
     const icc = iccSeg.length ? Buffer.concat(iccSeg.slice().sort((a, b) => a.buf[16] - b.buf[16]).map((x) => x.buf.subarray(18))) : null;
-    await fsp.writeFile(path.join(tmp, 'in.png'), heic.encodePNGraw(raw.w, raw.h, raw.c, raw.data, icc, 0));
+    const pmeta = extractPngMeta(ctx.metaSegs);
+    await fsp.writeFile(path.join(tmp, 'in.png'), heic.encodePNGraw(raw.w, raw.h, raw.c, raw.data, icc, 0, pmeta));
+    if (pmeta && pmeta.exifTiff && !ctx.exifFile) {
+      await fsp.writeFile(path.join(tmp, 'exif.bin'), Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), pmeta.exifTiff]));
+      ctx.exifFile = 'exif.bin';
+    }
     await fsp.rename(path.join(tmp, 'dec.pnm'), path.join(tmp, 'src.ppm'));
     ctx.inName = 'in.png'; ctx.isJpeg = false; ctx.ppm = 'src.ppm';
   }
@@ -1284,7 +1407,7 @@ async function buildCandidatesIn(file, opts, onStage, { src, head, isHeic, isJpe
   if (ctx.dims && Math.min(ctx.dims.w, ctx.dims.h) < 64 && !ctx.speed.oneShot) ctx.speed = { ...SPEED.instant };
   const alpha = !isJpeg && pngHasAlpha(head);
   // PNG with an embedded colour profile: Chromium's decode may colour-convert, so skip MozJPEG.
-  const mozOk = isJpeg || isHeic || head.indexOf('iCCP') === -1;
+  const mozOk = isJpeg || isHeic || !pngHasIcc(head);
   const fmts = opts.formats;
   const candidates = [];
   const errors = [];
@@ -1385,29 +1508,35 @@ async function buildCandidatesIn(file, opts, onStage, { src, head, isHeic, isJpe
 
     // Final validation of the pick with Butteraugli (the slow metric runs once per image).
     if (winner && !winner.lossless && ctx.speed.butteraugli && winner.ba == null) {
-      for (let attempt = 0; attempt < 2 && winner; attempt++) {
+      for (let attempt = 0; attempt < 3 && winner; attempt++) {
+        if (winner.lossless || winner.ba != null) break;
         onStage(`Validating ${winner.label}`);
         const enc = ENCODERS[winner.key];
+        if (!enc) break;
         let q;
         try { q = await scoreCandidate(ctx, enc, winner.file, true); } catch { break; }
         winner.ba = q.ba; winner.ba3 = q.ba3;
         if (q.ba < 0 || q.ba <= ctx.gates.baMax) break;
         winner.rejected = true;
         errors.push(`${winner.label} ${winner.setting}: Butteraugli ${q.ba.toFixed(2)} > ${ctx.gates.baMax} - rejected`);
+        const rejectedThis = winner;
         // Next best candidate, or step this encoder up one notch.
         winner = pickWinner(candidates, opts);
         if (!winner || winner.rejected) {
-          const prev = candidates.find((c) => c.rejected && ENCODERS[c.key]);
-          if (!prev) { winner = null; break; }
-          const e2 = ENCODERS[prev.key];
-          const k2 = Math.min(e2.range[1], prev.k + (e2.int ? 3 : 0.25 * Math.abs(prev.k)));
-          const out = `${prev.key}_v${attempt}${e2.ext}`;
-          const r = await slotted(1, () => e2.encode(ctx, e2.int ? Math.round(k2) : k2, out));
-          if (r.code !== 0) { winner = null; break; }
+          if (attempt >= 2) { winner = null; break; }
+          const e2 = ENCODERS[rejectedThis.key];
+          if (!e2) { winner = null; break; }
+          const rawK2 = Math.min(e2.range[1], rejectedThis.k + (e2.int ? 3 : 0.25 * Math.abs(rejectedThis.k)));
+          const k2 = e2.int ? Math.round(rawK2) : +rawK2.toFixed(3);
+          if (k2 === rejectedThis.k) { winner = null; break; }
+          const out = `${rejectedThis.key}_v${attempt}${e2.ext}`;
+          const r = await slotted(1, () => e2.encode(ctx, k2, out));
+          if (r.code !== 0 || !fs.existsSync(path.join(tmp, out))) { winner = null; break; }
           if (e2.family === 'jpg') await fsp.writeFile(path.join(tmp, out), finalizeJpeg(ctx, await fsp.readFile(path.join(tmp, out))));
           const q2 = await scoreCandidate(ctx, e2, out);
-          const c2 = { key: prev.key, label: e2.label, ext: e2.ext, family: e2.family, file: out, size: (await fsp.stat(path.join(tmp, out))).size,
-                       score: q2.s2, grain: q2.grain, setting: e2.show(k2), k: k2, belowTarget: false, probes: 1 };
+          const pass2 = q2.s2 >= ctx.gates.target && q2.grain >= ctx.gates.grainMin;
+          const c2 = { key: rejectedThis.key, label: e2.label, ext: e2.ext, family: e2.family, file: out, size: (await fsp.stat(path.join(tmp, out))).size,
+                       score: q2.s2, grain: q2.grain, setting: e2.show(k2), k: k2, belowTarget: !pass2, probes: 1 };
           candidates.push(c2); winner = c2;
         }
       }
@@ -1505,14 +1634,14 @@ function msToFiletime(ms) {
 /** Preserve mtime/atime and (on Windows, via ppdate.exe) CreationTime when opts.keepDates is set. */
 const DATE_BATCH_MAX_ARGS = 80; // 40 files (2 args each)
 const DATE_BATCH_MAX_CHARS = 24000; // safely under Windows 32,767-char CreateProcessW limit
-async function applyDates(dest, srcStat, opts) {
+async function applyDates(dest, srcStat, opts, standalone = false) {
   if (!opts || !opts.keepDates || !srcStat) return;
   try { await fsp.utimes(dest, srcStat.atime, srcStat.mtime); } catch {}
   // Windows "date created": Node cannot set it, the bundled ppdate.exe can.
   if ((process.platform === 'win32' || (BINMAP && BINMAP.ppdate)) && srcStat.birthtimeMs > 0) {
     const ft = msToFiletime(srcStat.birthtimeMs).toString();
     const abs = path.resolve(dest);
-    if (dateQueue) {
+    if (!standalone && dateQueue) {
       const pairChars = ft.length + abs.length + 6;
       if (dateQueue.length && (dateQueue.length >= DATE_BATCH_MAX_ARGS || dateQueueChars + pairChars > DATE_BATCH_MAX_CHARS)) {
         await flushDates();
@@ -1558,14 +1687,15 @@ async function flushDates() {
  *  move the original to the Recycle Bin (overwrite mode) and rename into place. */
 let undoLog = null; // entries of the running batch, written to last-batch.json when it ends
 function undoNote(e) { if (undoLog) undoLog.push({ t: Date.now(), ...e }); }
-async function placeOutput(finalTmp, dest, src, opts, srcStat) {
+async function placeOutput(finalTmp, dest, src, opts, srcStat, { standalone = false, releaseReserved = true } = {}) {
   const placed = {};
   const part = dest + '.pixelpress-part';
+  let movedOriginal = false;
   try {
     try { await fsp.copyFile(finalTmp, part); } catch (e) { await fsp.rm(part, { force: true }).catch(() => {}); throw e; }
     const [a, b] = await Promise.all([sha256File(finalTmp), sha256File(part)]);
     if (a !== b) { await fsp.rm(part, { force: true }).catch(() => {}); throw new Error('copy to the destination was not identical - original untouched'); }
-    journalLog({ ev: 'part', src, dest, part });
+    if (!standalone) journalLog({ ev: 'part', src, dest, part, overwrite: opts.outputMode === 'overwrite' });
     if (opts.outputMode === 'overwrite') {
       try { await shell.trashItem(src); } catch (e) {
         // No Recycle Bin here (network drive, NAS): keep the original in a folder next to it.
@@ -1579,18 +1709,28 @@ async function placeOutput(finalTmp, dest, src, opts, srcStat) {
         } catch (e2) { await fsp.rm(part, { force: true }).catch(() => {}); throw new Error('could not move the original aside (no Recycle Bin, no write access) - original untouched'); }
         finally { if (bPath) reservedNames.delete(bPath.toLowerCase()); }
       }
-      journalLog({ ev: 'trashed', src });
+      movedOriginal = true;
+      if (!standalone) journalLog({ ev: 'trashed', src });
     }
-    await fsp.rename(part, dest);
+    try { await fsp.rename(part, dest); } catch (e) {
+      if (movedOriginal) {
+        const where = placed.backup ? `"${placed.backup}"` : 'the Recycle Bin';
+        throw new Error(`Could not rename verified output into place (${e.code || e.message}). Original is in ${where}; verified output is at "${part}"`);
+      }
+      await fsp.rm(part, { force: true }).catch(() => {});
+      throw e;
+    }
   } finally {
-    reservedNames.delete(dest.toLowerCase());
+    if (releaseReserved) reservedNames.delete(dest.toLowerCase());
   }
-  try {
-    const outSize = (await fsp.stat(dest)).size;
-    if (opts.outputMode === 'overwrite') undoNote({ kind: 'replace', src, dest, backup: placed.backup || null, srcSize: srcStat.size, outSize });
-    else undoNote({ kind: 'output', dest, outSize });
-  } catch {}
-  await applyDates(dest, srcStat, opts);
+  if (!standalone) {
+    try {
+      const outSize = (await fsp.stat(dest)).size;
+      if (opts.outputMode === 'overwrite') undoNote({ kind: 'replace', src, dest, backup: placed.backup || null, srcSize: srcStat.size, outSize });
+      else undoNote({ kind: 'output', dest, outSize });
+    } catch {}
+  }
+  await applyDates(dest, srcStat, opts, standalone);
   return placed;
 }
 
@@ -1602,9 +1742,8 @@ let journalActive = false;
 function journalLog(o) { const p = journalPath(); if (!p || !journalActive) return; try { fs.appendFileSync(p, JSON.stringify({ t: Date.now(), ...o }) + '\n'); } catch {} }
 function journalStart(n) { const p = journalPath(); if (!p) return; journalActive = true; try { fs.writeFileSync(p, JSON.stringify({ t: Date.now(), ev: 'start', n }) + '\n'); } catch {} }
 function journalEnd() { journalActive = false; const p = journalPath(); if (p) try { fs.rmSync(p, { force: true }); } catch {} }
-/** Returns a short report of an interrupted batch, or null. */
-function journalRecover() {
-  const p = journalPath(); if (!p || !fs.existsSync(p)) return null;
+function recoverOneJournal(p) {
+  if (!p || !fs.existsSync(p)) return null;
   let lines = [];
   try { lines = fs.readFileSync(p, 'utf8').trim().split('\n').map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean); } catch {}
   const total = (lines.find((l) => l.ev === 'start') || {}).n || 0;
@@ -1614,26 +1753,64 @@ function journalRecover() {
   for (const l of lines.filter((x) => x.ev === 'part' && !done.has(x.src))) {
     if (!fs.existsSync(l.part)) continue;
     try {
-      if (trashed.has(l.src) && !fs.existsSync(l.src)) { fs.renameSync(l.part, l.dest); finished++; } // original already in the Recycle Bin
+      if ((trashed.has(l.src) || l.overwrite) && !fs.existsSync(l.src)) { fs.renameSync(l.part, l.dest); finished++; } // original already in the Recycle Bin
       else { fs.rmSync(l.part, { force: true }); removed++; }
     } catch {}
   }
   try { fs.rmSync(p, { force: true }); } catch {}
   return { total, done: done.size, finished, removed };
 }
+/** Returns a short report of an interrupted batch (GUI or stale CLI), or null. */
+function journalRecover() {
+  const targets = [];
+  const mainP = journalPath();
+  if (mainP && fs.existsSync(mainP)) targets.push(mainP);
+  if (!process.env.PIXELPRESS_JOURNAL && !process.env.PIXELPRESS_TEST) {
+    try {
+      const dir = app.getPath('userData');
+      for (const n of fs.readdirSync(dir)) {
+        const m = /^cli-journal(?:-(\d+))?\.log$/.exec(n);
+        if (!m) continue;
+        if (m[1] && isPidAlive(Number(m[1]))) continue;
+        targets.push(path.join(dir, n));
+      }
+    } catch {}
+  }
+  let agg = null;
+  for (const p of targets) {
+    const r = recoverOneJournal(p);
+    if (!r) continue;
+    if (!agg) agg = r;
+    else { agg.total += r.total; agg.done += r.done; agg.finished += r.finished; agg.removed += r.removed; }
+  }
+  return agg;
+}
+
+const inFlightSrc = new Map(); // serialize concurrent workers targeting the exact same source file
+function serializeSrc(srcPath, fn) {
+  const k = pathKey(srcPath);
+  const prev = inFlightSrc.get(k) || Promise.resolve();
+  const runNext = prev.then(fn, fn);
+  const tailP = runNext.catch(() => {});
+  inFlightSrc.set(k, tailP);
+  tailP.finally(() => { if (inFlightSrc.get(k) === tailP) inFlightSrc.delete(k); });
+  return runNext;
+}
 
 async function compressOne(file, opts, outRoot, onStage) {
-  let head = null;
-  try {
-    const fd = await fsp.open(file.path, 'r');
-    try { const buf = Buffer.alloc(256 * 1024); const { bytesRead } = await fd.read(buf, 0, buf.length, 0); head = buf.subarray(0, bytesRead); }
-    finally { await fd.close(); }
-  } catch {}
-  const need = memEstimate(head && imageDims(head), opts.speed);
-  onStage('Waiting for memory');
-  const got = await memAcquire(need);
-  onStage('Reading file'); // the memory wait is over: never leave that label on a photo that is being worked on
-  try { return await compressOneInner(file, opts, outRoot, onStage); } finally { memRelease(got); }
+  return serializeSrc(file.path, async () => {
+    let head = null;
+    try {
+      const fd = await fsp.open(file.path, 'r');
+      try { const buf = Buffer.alloc(256 * 1024); const { bytesRead } = await fd.read(buf, 0, buf.length, 0); head = buf.subarray(0, bytesRead); }
+      finally { await fd.close(); }
+    } catch {}
+    const need = memEstimate(head && imageDims(head), opts.speed);
+    onStage('Waiting for memory');
+    const got = await memAcquire(need);
+    onStage('Reading file'); // the memory wait is over: never leave that label on a photo that is being worked on
+    try { return await compressOneInner(file, opts, outRoot, onStage); } finally { memRelease(got); }
+  });
 }
 
 /** Lossless repack of a JPEG: same decoded pixels, smaller file (optimized Huffman tables,
@@ -1643,10 +1820,17 @@ async function losslessRepack(src, tmp, opts) {
   try {
     const buf = await fsp.readFile(src);
     if (buf[0] !== 0xff || buf[1] !== 0xd8) return null;
+    const app14 = extractApp14(buf);
     await fsp.writeFile(path.join(tmp, 'll_in.jpg'), buf);
     const a = ['-copy', 'none', '-optimize', ...(opts.progressive === false ? [] : ['-progressive']), '-outfile', 'll_core.jpg', 'll_in.jpg'];
     const r = await slotted(1, () => run('jpegtran', a, tmp));
     if (r.code !== 0 || !fs.existsSync(path.join(tmp, 'll_core.jpg'))) return null;
+    let coreBuf = await fsp.readFile(path.join(tmp, 'll_core.jpg'));
+    if (app14.length) {
+      // Preserve Adobe APP14 color-transform marker (essential for YCCK/CMYK and Adobe RGB JPEGs).
+      coreBuf = spliceApp14(coreBuf, app14);
+      await fsp.writeFile(path.join(tmp, 'll_core.jpg'), coreBuf);
+    }
     // Proof: both files must decode to exactly the same pixels.
     const d1 = await slotted(1, () => run('djpeg', ['-outfile', 'll_a.pnm', 'll_in.jpg'], tmp));
     const d2 = await slotted(1, () => run('djpeg', ['-outfile', 'll_b.pnm', 'll_core.jpg'], tmp));
@@ -1655,7 +1839,7 @@ async function losslessRepack(src, tmp, opts) {
     await fsp.rm(path.join(tmp, 'll_a.pnm'), { force: true }); await fsp.rm(path.join(tmp, 'll_b.pnm'), { force: true });
     if (h1 !== h2) return null;
     const mpf0 = extractMpf(buf);
-    const out = finalizeJpeg({ metaSegs: metaSegmentsFromJpeg(buf) || [], mpf: mpf0, trailer: jpegTrailer(buf, mpf0), gates: { target: 'lossless' } }, await fsp.readFile(path.join(tmp, 'll_core.jpg')));
+    const out = finalizeJpeg({ metaSegs: metaSegmentsFromJpeg(buf) || [], mpf: mpf0, trailer: jpegTrailer(buf, mpf0), gates: { target: 'lossless' } }, coreBuf);
     await fsp.writeFile(path.join(tmp, 'll.jpg'), out);
     return { file: 'll.jpg', size: out.length, dims: imageDims(buf) };
   } catch { return null; }
@@ -1687,7 +1871,7 @@ async function compressOneInner(file, opts, outRootIn, onStage) {
     const jext = keepExt || (path.extname(src).toLowerCase() === '.jfif' ? '.jpg' : path.extname(src));
     if (opts.losslessFallback !== false && /\.(jpe?g|jfif)$/i.test(keepExt || src)) {
       onStage('Lossless repack');
-      if (!tmp) tmp = await fsp.mkdtemp(path.join(os.tmpdir(), 'pixelpress-'));
+      if (!tmp) tmp = await mkWorkDir();
       const ll = await losslessRepack(src, tmp, opts);
       if (ll && ll.size <= file.size * (1 - Math.max(0, opts.minLosslessSavings ?? 2) / 100)) {
         const f = path.join(tmp, ll.file);
@@ -1706,22 +1890,34 @@ async function compressOneInner(file, opts, outRootIn, onStage) {
     return { ok: true, dest, newSize: file.size, keptOriginal: true, winner: null, candidates: summary, errors: note, ...extra };
   };
   try {
-    if (!opts.reoptimize && /\.(jpe?g|jfif)$/i.test(src)) {
+    if (!opts.reoptimize) {
       let hb;
       const fd = await fsp.open(src, 'r');
       try { const buf = Buffer.alloc(256 * 1024); const { bytesRead } = await fd.read(buf, 0, buf.length, 0); hb = buf.subarray(0, bytesRead); }
       finally { await fd.close(); }
-      const by = optimizedBy(hb);
-      if (by) {
-        const note = [`Already optimized by ${by} - kept as is (re-compressing would add loss)`];
-        if (opts.outputMode === 'overwrite') return { ok: true, dest: src, newSize: file.size, keptOriginal: true, winner: null, candidates: [], errors: note, alreadyOptimized: by };
-        const dest = await copyKeptOriginal(src, path.extname(src).toLowerCase() === '.jfif' ? '.jpg' : path.extname(src), opts, outRoot);
-        return { ok: true, dest, newSize: file.size, keptOriginal: true, winner: null, candidates: [], errors: note, alreadyOptimized: by };
-      }
-      // Already heavily compressed (messaging apps, web downloads): re-compressing only adds loss.
-      const q = jpegQuality(hb), minQ = opts.skipBelowQuality ?? 75;
-      if (q != null && minQ > 0 && q < minQ) {
-        return await keepOrRepack([`Already heavily compressed (JPEG quality about ${q}) - not re-compressed`], { sourceQuality: q });
+      if (sniff(hb) === 'jpeg') {
+        const rawExt = path.extname(src), lowExt = rawExt.toLowerCase();
+        const jExt = /^\.(jpe?g|jfif)$/.test(lowExt) ? (lowExt === '.jfif' ? '.jpg' : rawExt) : '.jpg';
+        const by = optimizedBy(hb);
+        if (by) {
+          const note = [`Already optimized by ${by} - kept as is (re-compressing would add loss)`];
+          if (opts.outputMode === 'overwrite') return { ok: true, dest: src, newSize: file.size, keptOriginal: true, winner: null, candidates: [], errors: note, alreadyOptimized: by };
+          const dest = await copyKeptOriginal(src, jExt, opts, outRoot);
+          return { ok: true, dest, newSize: file.size, keptOriginal: true, winner: null, candidates: [], errors: note, alreadyOptimized: by };
+        }
+        // Already heavily compressed (messaging apps, web downloads): re-compressing only adds loss.
+        const q = jpegQuality(hb), minQ = opts.skipBelowQuality ?? 75;
+        if (q != null && minQ > 0 && q < minQ) {
+          // Still verify the JPEG isn't truncated or damaged before treating it as a valid kept file.
+          if (!tmp) tmp = await mkWorkDir();
+          await fsp.copyFile(src, path.join(tmp, 'chk.jpg'));
+          onStage('Checking file');
+          const chk = await slotted(1, () => run('djpeg', ['-scale', '1/8', '-outfile', NULDEV, 'chk.jpg'], tmp));
+          const state = jpegCheckResult(chk);
+          if (state === 'truncated') throw new Error('JPEG is truncated or damaged (no end marker) - skipped to avoid saving a broken image');
+          if (state === 'damaged') throw new Error('JPEG data is damaged - original left untouched (re-saving would bake in the damage)');
+          return await keepOrRepack([`Already heavily compressed (JPEG quality about ${q}) - not re-compressed`], { sourceQuality: q }, [], jExt);
+        }
       }
     }
     let b;
@@ -1822,14 +2018,25 @@ ipcMain.handle('pick-output', async () => {
   const r = await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] });
   return r.canceled ? null : r.filePaths[0];
 });
-ipcMain.handle('reveal', (_e, p) => shell.showItemInFolder(p));
-ipcMain.handle('open', (_e, p) => shell.openPath(p));
+const OPEN_EXT = new Set(['.jpg', '.jpeg', '.jfif', '.png', '.heic', '.heif', '.webp', '.avif', '.jxl']);
+ipcMain.handle('reveal', (_e, p) => { if (typeof p === 'string' && p) shell.showItemInFolder(p); });
+ipcMain.handle('open', (_e, p) => {
+  if (typeof p !== 'string' || !OPEN_EXT.has(path.extname(p).toLowerCase())) return '';
+  return shell.openPath(p);
+});
 ipcMain.handle('cancel', () => { cancelFlag = true; for (const p of CHILDREN) { try { p.kill(); } catch {} } });
 ipcMain.handle('cpu-count', () => os.cpus().length);
 
 ipcMain.handle('analyze', async (e, { file, opts, prevId }) => {
   if (prevId != null) await dropSession(prevId);
   const id = ++sessionSeq;
+  let head = null;
+  try {
+    const fd = await fsp.open(file.path, 'r');
+    try { const buf = Buffer.alloc(256 * 1024); const { bytesRead } = await fd.read(buf, 0, buf.length, 0); head = buf.subarray(0, bytesRead); }
+    finally { await fd.close(); }
+  } catch {}
+  const got = await memAcquire(memEstimate(head && imageDims(head), opts.speed));
   try {
     const b = await buildCandidates(file, opts, (stage) => e.sender.send('analyze-progress', { id, stage }));
     const s = { tmp: b.tmp, src: file.path, size: file.size, ext: b.ext, candidates: b.candidates, dims: b.ctx.dims };
@@ -1839,12 +2046,15 @@ ipcMain.handle('analyze', async (e, { file, opts, prevId }) => {
     return { ok: true, id, candidates: cands, winnerKey: b.winner ? b.winner.key : null, errors: b.errors, original: path.join(b.tmp, b.ctx.inName) };
   } catch (err) {
     return { ok: false, id, error: String(err.message || err) };
+  } finally {
+    memRelease(got);
   }
 });
 ipcMain.handle('save-candidate', async (_e, { id, key, mode, opts, outRoot }) => {
   const s = sessions.get(id); if (!s) return { ok: false, error: 'Session expired, analyze again.' };
   const c = s.candidates.find((x) => x.key === key); if (!c) return { ok: false, error: 'Unknown result' };
   let dest;
+  let reservedByMe = false;
   if (mode === 'saveas') {
     const stem = path.basename(s.src, path.extname(s.src));
     const r = E2E ? { canceled: false, filePath: path.join(E2E.output, path.basename(s.src, path.extname(s.src)) + '-optimized' + c.ext) } : await dialog.showSaveDialog(win, {
@@ -1856,13 +2066,14 @@ ipcMain.handle('save-candidate', async (_e, { id, key, mode, opts, outRoot }) =>
   } else {
     const sameExt = (c.ext === '.jpg' && /\.jpe?g$/i.test(s.src)) || (c.ext === '.png' && /\.png$/i.test(s.src));
     dest = await destinationFor(s.src, sameExt ? path.extname(s.src) : c.ext, opts, outRoot);
+    reservedByMe = !(opts.outputMode === 'overwrite' && dest.toLowerCase() === s.src.toLowerCase());
   }
   try {
     const f = path.join(s.tmp, c.file);
     await verifyOutput(f, c.ext === '.jpg' ? s.dims : null);
     const st = await fsp.stat(s.src);
-    await placeOutput(f, dest, s.src, mode === 'saveas' ? { ...opts, outputMode: 'saveas' } : opts, st);
-  } catch (e) { reservedNames.delete(dest.toLowerCase()); return { ok: false, error: friendlyError(e) }; }
+    await placeOutput(f, dest, s.src, mode === 'saveas' ? { ...opts, outputMode: 'saveas' } : opts, st, { standalone: true, releaseReserved: reservedByMe });
+  } catch (e) { if (reservedByMe) reservedNames.delete(dest.toLowerCase()); return { ok: false, error: friendlyError(e) }; }
   return { ok: true, dest };
 });
 ipcMain.handle('drop-session', (_e, id) => dropSession(id));
@@ -1919,7 +2130,13 @@ ipcMain.handle('compress', (e, { files, opts, outRoot }) => runBatch(files, opts
 
 // ---------------------------------------------------------------- undo last batch
 const undoPath = () => process.env.PIXELPRESS_UNDO || (process.env.PIXELPRESS_TEST ? null : path.join(app.getPath('userData'), 'last-batch.json'));
-function saveUndo(m) { const p = undoPath(); if (p) try { fs.writeFileSync(p, JSON.stringify(m)); } catch {} }
+function saveUndo(m) {
+  const p = undoPath();
+  if (!p) return;
+  const tmpP = `${p}.${process.pid}.tmp`;
+  try { fs.writeFileSync(tmpP, JSON.stringify(m)); fs.renameSync(tmpP, p); }
+  catch { try { fs.rmSync(tmpP, { force: true }); } catch {} }
+}
 function loadUndo() { const p = undoPath(); if (!p) return null; try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return null; } }
 function undoInfo() {
   const m = loadUndo();
@@ -2043,15 +2260,16 @@ const CLI_PACK = { auto: 'auto', smallest: 2, faster: 1, fastest: 0 };
 function parseCli(argv) {
   const o = { paths: [], opts: { ...DEFAULT_OPTS, formats: { ...DEFAULT_OPTS.formats }, threads: Math.max(1, Math.min(os.cpus().length, 16)) }, outRoot: null, report: null, quiet: false, help: false };
   const num = (v, lo, hi, name) => { const n = Number(v); if (v == null || !Number.isFinite(n) || n < lo || n > hi) throw new Error(`${name} needs a number from ${lo} to ${hi}`); return n; };
+  let hasOut = false, hasReplace = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i], next = () => { if (i + 1 >= argv.length) throw new Error(`${a} needs a value`); return argv[++i]; };
     if (a === '--help' || a === '-h' || a === '/?') o.help = true;
-    else if (a === '--out') { o.outRoot = path.resolve(next()); o.opts.outputMode = 'folder'; }
-    else if (a === '--replace') o.opts.outputMode = 'overwrite';
+    else if (a === '--out') { hasOut = true; o.outRoot = path.resolve(next()); o.opts.outputMode = 'folder'; }
+    else if (a === '--replace') { hasReplace = true; o.opts.outputMode = 'overwrite'; }
     else if (a === '--speed') { const v = next(); if (!SPEED[v]) throw new Error('--speed must be instant, fast, balanced or max'); o.opts.speed = v; }
     else if (a === '--quality') o.opts.target = num(next(), 60, 95, '--quality');
     else if (a === '--pack') { const v = next(); if (!Object.prototype.hasOwnProperty.call(CLI_PACK, v)) throw new Error('--pack must be auto, smallest, faster or fastest'); o.opts.progressiveLevel = CLI_PACK[v]; }
-    else if (a === '--jobs') o.opts.threads = num(next(), 1, 64, '--jobs');
+    else if (a === '--jobs') o.opts.threads = Math.round(num(next(), 1, 64, '--jobs'));
     else if (a === '--min-saving') o.opts.minSavings = num(next(), 0, 50, '--min-saving');
     else if (a === '--skip-below') o.opts.skipBelowQuality = num(next(), 0, 95, '--skip-below');
     else if (a === '--no-rotate') o.opts.autoRotate = false;
@@ -2060,7 +2278,7 @@ function parseCli(argv) {
     else if (/^--/.test(a)) { if (/^--(no-sandbox|remote-debugging|enable-|disable-|user-data-dir|inspect)/.test(a)) continue; throw new Error(`Unknown option ${a}`); }
     else o.paths.push(path.resolve(a));
   }
-  if (o.outRoot && o.opts.outputMode === 'overwrite') throw new Error('Use either --out or --replace, not both');
+  if (hasOut && hasReplace) throw new Error('Use either --out or --replace, not both');
   return o;
 }
 async function runCli(argv) {
@@ -2069,7 +2287,7 @@ async function runCli(argv) {
   if (c.help || !c.paths.length) { console.log(CLI_HELP); return c.help ? 0 : 2; }
   const missing = c.paths.filter((p) => !fs.existsSync(p));
   if (missing.length) { console.log('Error: not found: ' + missing.join(', ')); return 2; }
-  process.env.PIXELPRESS_JOURNAL = path.join(app.getPath('userData'), 'cli-journal.log'); // separate from an open window's batch
+  process.env.PIXELPRESS_JOURNAL = path.join(app.getPath('userData'), `cli-journal-${process.pid}.log`); // per-process CLI journal, recovered on GUI startup if crashed
   const files = await expandPaths(c.paths);
   if (!files.length) { console.log('No supported images found (JPEG, HEIC, PNG).'); return 0; }
   if (c.outRoot) await fsp.mkdir(c.outRoot, { recursive: true });
@@ -2097,7 +2315,7 @@ async function runCli(argv) {
       if (/\.json$/i.test(c.report)) await fsp.writeFile(c.report, JSON.stringify({ files: all, before, after }, null, 2));
       else {
         const q = (v) => '"' + String(v).replace(/"/g, '""') + '"';
-        await fsp.writeFile(c.report, '﻿' + ['file,result,before_bytes,after_bytes,saved_percent,encoder,setting,output,note',
+        await fsp.writeFile(c.report, '\uFEFF' + ['file,result,before_bytes,after_bytes,saved_percent,encoder,setting,output,note',
           ...all.map((r) => [q(r.file), r.result, r.before, r.after, r.before ? ((1 - r.after / r.before) * 100).toFixed(1) : 0, q(r.encoder), q(r.setting), q(r.output), q(r.note)].join(','))].join('\r\n') + '\r\n');
       }
       console.log('Report: ' + c.report);
@@ -2106,4 +2324,4 @@ async function runCli(argv) {
   return errs ? 1 : 0;
 }
 
-if (process.env.PIXELPRESS_TEST) module.exports = { APP_VERSION, jpegliProgLevel, applyDates, msToFiletime, sniff, jpegSegments, jpegComponents, jpegNeedsDecode, jpegEnd, jpegTrailer, jpegCheckResult, parseCli, runCli, runBatch, undoLastBatch, undoInfo, parseRecycleInfo, recycleFind, outDirFor, looksLikeGraphic, exifMake, losslessRepack, jpegSampling, jpegQuality, journalRecover, journalLog, journalStart, placeOutput, verifyOutput, optimizedBy, addComment, MEM, imageDims, memEstimate, extractMpf, attachMpf, SLOTS, resetProfile, getProfile, compressOne, buildCandidates, transplantJpegMetadata, metaSegmentsFromJpeg, searchEncoder, jpegOrientation, pngHasAlpha, pngMetaSegments, expandPaths };
+if (process.env.PIXELPRESS_TEST) module.exports = { APP_VERSION, jpegliProgLevel, applyDates, msToFiletime, sniff, jpegSegments, jpegComponents, jpegNeedsDecode, jpegEnd, jpegTrailer, jpegCheckResult, parseCli, runCli, runBatch, undoLastBatch, undoInfo, parseRecycleInfo, recycleFind, outDirFor, looksLikeGraphic, exifMake, exifUpright, fixContainerLengths, extractApp14, spliceApp14, cleanStaleTemp, losslessRepack, jpegSampling, jpegQuality, journalRecover, journalLog, journalStart, placeOutput, verifyOutput, optimizedBy, addComment, MEM, imageDims, memEstimate, extractMpf, attachMpf, SLOTS, resetProfile, getProfile, compressOne, buildCandidates, transplantJpegMetadata, metaSegmentsFromJpeg, searchEncoder, jpegOrientation, pngHasAlpha, pngHasIcc, pngMetaSegments, expandPaths };

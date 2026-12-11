@@ -11,7 +11,7 @@ const LS = 'pixelpress.settings.v4';
 const defaults = {
   mode: 'smart', speed: 'instant', target: 80, formats: { jpegli: true, mozjpeg: true, webp: false, avif: false, jxl: false },
   compatMargin: 10, pngLossy: false, heicAlwaysConvert: false, autoRotate: true, outputMode: 'sub', progressive: true, progressiveLevel: 'auto', chroma444: false,
-  keepDates: true, threads: 4, iterations: 6, avifSpeed: 6, oxipngLevel: 3, minSavings: 5, skipBelowQuality: 75,
+  keepDates: true, threads: 4, avifSpeed: 6, oxipngLevel: 3, minSavings: 5, skipBelowQuality: 75,
 };
 let S;
 try { S = Object.assign({}, defaults, JSON.parse(localStorage.getItem(LS) || '{}')); } catch { S = { ...defaults }; }
@@ -194,10 +194,11 @@ function render() {
   const has = files.length > 0;
   $('drop').hidden = has; $('listWrap').hidden = !has;
   $('rows').innerHTML = files.map(rowHtml).join('');
-  $('start').disabled = !has || running;
+  $('start').disabled = !has || running || single.busy;
   $('clear').disabled = running;
   $('addFiles').disabled = running;
   $('addFolder').disabled = running;
+  syncSingleButtons();
   stats();
 }
 function renderRow(i) {
@@ -295,7 +296,12 @@ const ENC_COLORS = { Jpegli: '#4f8cff', MozJPEG: '#7cc4ff', WebP: '#3ecf8e', AVI
 const AT = 'pixelpress.alltime';
 let allTime;
 try { allTime = JSON.parse(localStorage.getItem(AT)) || null; } catch { allTime = null; }
-if (!allTime) allTime = { images: 0, before: 0, after: 0, batches: 0, history: [] };
+if (!allTime || typeof allTime !== 'object') allTime = { images: 0, before: 0, after: 0, batches: 0, history: [] };
+allTime.images = Number(allTime.images) || 0;
+allTime.before = Number(allTime.before) || 0;
+allTime.after = Number(allTime.after) || 0;
+allTime.batches = Number(allTime.batches) || 0;
+if (!Array.isArray(allTime.history)) allTime.history = [];
 const saveAll = () => { try { localStorage.setItem(AT, JSON.stringify(allTime)); } catch {} };
 
 let batch = null; // { idxs:[], started, ended }
@@ -389,7 +395,7 @@ function finishBatch(undoable) {
 
 // ---------------- run ----------------
 $('start').onclick = async () => {
-  if (running) return;
+  if (running || single.busy) return;
   const todo = files.map((f, i) => ({ f, i })).filter(({ f }) => f.status !== 'done');
   if (!todo.length) return;
   const anyFmt = Object.values(S.formats).some(Boolean);
@@ -430,11 +436,18 @@ $('undo').onclick = async () => {
   let r;
   try { r = await API.undoLast(); } finally { $('undo').disabled = false; }
   if (!r || !r.ok) { alert((r && r.error) || 'Undo failed.'); return refreshUndo(); }
-  // rows of that batch can be optimized again; take the batch out of the all-time numbers
+  // rows of that batch that were actually undone can be optimized again; keep failed rows intact
   const isOurBatch = lastBatchWhen == null || Math.abs(u.when - lastBatchWhen) < 10000;
   if (isOurBatch) {
-    files.forEach((f) => { if (f.status === 'done') { f.status = 'queued'; f.result = null; f.overwritten = false; } });
-    batch = null;
+    const failedSet = new Set((r.failed || []).map((x) => String(x.file || '').toLowerCase()));
+    files.forEach((f) => {
+      if (f.status !== 'done') return;
+      const pKey = f.path.toLowerCase();
+      const dKey = f.result && f.result.dest ? f.result.dest.toLowerCase() : '';
+      if (failedSet.has(pKey) || (dKey && failedSet.has(dKey))) return;
+      f.status = 'queued'; f.result = null; f.overwritten = false;
+    });
+    if (!r.failed.length) batch = null;
   }
   if (!r.failed.length && u && lastCounted && Math.abs(u.when - lastCounted.when) < 10000) {
     allTime.images = Math.max(0, allTime.images - lastCounted.count);
@@ -493,31 +506,41 @@ window.addEventListener('resize', () => { if (!$('cmp').hidden) layoutCmp(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { closeCompare(); $('detail').hidden = true; } });
 
 // ---------------- single image ----------------
-const single = { file: null, id: null, res: null, sel: null, busy: false, zoom: false, pos: 50 };
+const single = { file: null, id: null, res: null, sel: null, busy: false, saving: false, replaced: false, zoom: false, pos: 50 };
+function syncSingleButtons() {
+  const locked = running || single.busy || single.saving;
+  const hasSel = !!(single.sel && single.res && single.res.ok);
+  $('sOpen').disabled = locked;
+  $('sRerun').disabled = locked || !single.file;
+  $('sSaveAs').disabled = locked || !hasSel;
+  $('sSave').disabled = locked || !hasSel || single.replaced;
+}
 async function singleLoad(paths) {
-  if (single.busy) return;
+  if (running || single.busy) return;
   const list = await API.expand(paths);
-  if (single.busy) return;
+  if (running || single.busy) return;
   if (!list.length) { alert('Drop a JPG, HEIC or PNG image.'); return; }
   single.file = list[0];
   singleAnalyze();
 }
 dropZone($('singleView'), singleLoad);
-$('sOpen').onclick = async () => { if (single.busy) return; const l = await API.pickFiles(); if (!single.busy && l.length) { single.file = l[0]; singleAnalyze(); } };
+$('sOpen').onclick = async () => { if (running || single.busy) return; const l = await API.pickFiles(); if (!running && !single.busy && l.length) { single.file = l[0]; singleAnalyze(); } };
 $('sRerun').onclick = () => singleAnalyze();
 
 async function singleAnalyze() {
-  if (!single.file || single.busy) return;
+  if (!single.file || running || single.busy) return;
   if (S.mode === 'smart' && !Object.values(S.formats).some(Boolean) && !single.file.path.toLowerCase().endsWith('.png')) { alert('Enable at least one encoder.'); return; }
   single.busy = true;
   single.sel = null;
+  single.replaced = false;
   $('sDrop').hidden = true; $('sWork').hidden = false; $('sBusy').hidden = false;
   $('sStageTxt').textContent = 'Analyzing…';
   $('sRightTag').textContent = 'Result ▶';
   $('sName').textContent = baseName(single.file.path);
   $('sOrigSize').textContent = fmtBytes(single.file.size);
   $('sTargetInfo').textContent = S.mode === 'smart' ? `target ${S.target}` : 'lossless only';
-  ['sRerun', 'sSave', 'sSaveAs', 'sOpen'].forEach((id) => ($(id).disabled = true));
+  syncSingleButtons();
+  $('start').disabled = true;
   $('sList').innerHTML = ''; $('sErr').textContent = '';
   const started = Date.now();
   let res;
@@ -527,7 +550,8 @@ async function singleAnalyze() {
     res = { ok: false, id: single.id, error: String(e && e.message || e) };
   } finally {
     single.busy = false; $('sBusy').hidden = true;
-    $('sOpen').disabled = false; $('sRerun').disabled = false;
+    syncSingleButtons();
+    $('start').disabled = !files.length || running;
   }
   single.id = res.id; single.res = res;
   const fallbackOrig = res.original ? fileUrl(res.original) : (!/\.hei[cf]$/i.test(single.file.path) ? fileUrl(single.file.path) : '');
@@ -565,7 +589,7 @@ function singleSelect(key) {
   $('sRightTag').textContent = `${c.label} ▶`;
   $('sBase').onload = sLayout;
   $('sBase').src = c.preview ? fileUrl(c.preview) : (res.original ? fileUrl(res.original) : fileUrl(single.file.path));
-  $('sSave').disabled = false; $('sSaveAs').disabled = false;
+  syncSingleButtons();
 }
 $('sList').addEventListener('click', (e) => { const r = e.target.closest('.res'); if (r) singleSelect(r.dataset.k); });
 
@@ -586,20 +610,24 @@ $('sZoom').onclick = () => {
 window.addEventListener('resize', () => { if (tab === 'single') sLayout(); });
 
 async function singleSave(mode) {
-  if (!single.sel || single.busy) return;
+  if (!single.sel || running || single.busy || single.saving) return;
+  if (mode === 'auto' && single.replaced) return;
   if (mode === 'auto' && S.outputMode === 'overwrite' && !confirm('Replace the original? It will be moved to the Recycle Bin.')) return;
-  $('sSave').disabled = true; $('sSaveAs').disabled = true;
+  single.saving = true;
+  syncSingleButtons();
   let r;
   try {
     r = await API.saveCandidate({ id: single.id, key: single.sel, mode, opts: { ...S, formats: { ...S.formats } }, outRoot });
   } finally {
-    if (!single.busy && single.sel) { $('sSave').disabled = false; $('sSaveAs').disabled = false; }
+    single.saving = false;
+    syncSingleButtons();
   }
   if (!r || r.cancelled) return;
   if (!r.ok) { alert(r.error); return; }
+  if (mode === 'auto' && S.outputMode === 'overwrite') { single.replaced = true; syncSingleButtons(); }
   const c = single.res && single.res.candidates.find((x) => x.key === single.sel);
   if (c) {
-    allTime.images += 1; allTime.before += single.file.size; allTime.after += Math.min(c.size, single.file.size); saveAll(); paintStats();
+    allTime.images += 1; allTime.before += single.file.size; allTime.after += c.size; saveAll(); paintStats();
   }
   API.reveal(r.dest);
 }

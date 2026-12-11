@@ -21,7 +21,8 @@ const photos = fs.readdirSync(srcDir).filter((f) => /\.jpe?g$/i.test(f)).sort().
 const O = (x = {}) => ({ mode: 'smart', speed: 'instant', target: 80, formats: { jpegli: true, mozjpeg: true }, compatMargin: 10, autoRotate: true, keepDates: true,
   threads: 4, oxipngLevel: 2, outputMode: 'folder', progressive: true, minSavings: 5, skipBelowQuality: 75, ...x });
 const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
-const decodes = (f) => { const r = spawnSync(djpeg, ['-scale', '1/8', '-outfile', '/dev/null', f], { encoding: 'utf8' }); return r.status === 0 && !/premature|corrupt/i.test(r.stderr); };
+const NULDEV = process.platform === 'win32' ? 'NUL' : '/dev/null';
+const decodes = (f) => { const r = spawnSync(djpeg, ['-scale', '1/8', '-outfile', NULDEV, f], { encoding: 'utf8' }); return r.status === 0 && !/premature|corrupt/i.test(r.stderr); };
 const tmpDirs = () => fs.readdirSync(os.tmpdir()).filter((x) => /^pixelpress-/.test(x)).length;
 const walk = (d) => fs.existsSync(d) ? fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]) : [];
 let pass = 0, fail = 0;

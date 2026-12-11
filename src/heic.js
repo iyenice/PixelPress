@@ -102,8 +102,14 @@ function heifMetadata(buf) {
     // EXIF item: 4-byte offset to TIFF header, then (optionally "Exif\0\0") TIFF data
     try {
       const exifId = Object.keys(items).find((id) => items[id] === 'Exif');
-      if (exifId && loc[exifId] && loc[exifId].method === 0) {
-        const data = Buffer.concat(loc[exifId].ext.map(([o, l]) => buf.subarray(o, o + l)));
+      const idat = get('idat');
+      const m = exifId && loc[exifId] ? loc[exifId].method : -1;
+      if (exifId && (m === 0 || (m === 1 && idat))) {
+        const baseOff = m === 1 ? idat.body : 0;
+        const data = Buffer.concat(loc[exifId].ext.map(([o, l]) => {
+          const s = baseOff + o;
+          return s >= 0 && l > 0 && s + l <= buf.length ? buf.subarray(s, s + l) : Buffer.alloc(0);
+        }));
         if (data.length >= 4) {
           const skip = data.readUInt32BE(0);
           if (4 + skip < data.length) {
@@ -180,7 +186,12 @@ function chunk(type, data) {
   const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(td));
   return Buffer.concat([len, td, crc]);
 }
-function encodePNG(width, height, rgba, hasAlpha, icc, level = 1, gray = false) {
+function appendPngMeta(parts, meta) {
+  if (!meta) return;
+  if (meta.exifTiff && meta.exifTiff.length > 8) parts.push(chunk('eXIf', meta.exifTiff));
+  if (meta.xmp && meta.xmp.length) parts.push(chunk('iTXt', Buffer.concat([Buffer.from('XML:com.adobe.xmp\0\0\0\0\0', 'latin1'), meta.xmp])));
+}
+function encodePNG(width, height, rgba, hasAlpha, icc, level = 1, gray = false, meta = null) {
   const ch = gray ? 1 : hasAlpha ? 4 : 3;
   const raw = Buffer.allocUnsafe((width * ch + 1) * height);
   for (let y = 0, o = 0; y < height; y++) {
@@ -194,6 +205,7 @@ function encodePNG(width, height, rgba, hasAlpha, icc, level = 1, gray = false) 
   ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4); ihdr[8] = 8; ihdr[9] = gray ? 0 : hasAlpha ? 6 : 2;
   const parts = [Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr)];
   if (icc) parts.push(chunk('iCCP', Buffer.concat([Buffer.from('ICC Profile\0\0', 'latin1'), zlib.deflateSync(icc)])));
+  appendPngMeta(parts, meta);
   parts.push(chunk('IDAT', zlib.deflateSync(raw, { level })), chunk('IEND', Buffer.alloc(0)));
   return Buffer.concat(parts);
 }
@@ -217,6 +229,9 @@ async function heicToPng(buf) {
   let width, height, rgba;
   try {
     width = img.get_width(); height = img.get_height();
+    if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0 || width * height > 200e6) {
+      throw new Error('HEIC: invalid or unsupported image dimensions');
+    }
     rgba = await new Promise((resolve, reject) => {
       const data = new Uint8ClampedArray(width * height * 4);
       img.display({ data, width, height }, (r) => (r ? resolve(r.data) : reject(new Error('HEIC decode failed'))));
@@ -227,17 +242,18 @@ async function heicToPng(buf) {
   let hasAlpha = false;
   for (let i = 3; i < rgba.length; i += 4) if (rgba[i] !== 255) { hasAlpha = true; break; }
   const meta = heifMetadata(buf);
-  const png = encodePNG(width, height, Buffer.from(rgba.buffer, rgba.byteOffset, rgba.length), hasAlpha, meta.icc);
-  const exifSeg = meta.exif ? exifSegment(resetOrientation(meta.exif)) : null;
+  const exifTiff = meta.exif ? resetOrientation(meta.exif) : null;
+  const exifSeg = exifTiff ? exifSegment(exifTiff) : null;
+  const png = encodePNG(width, height, Buffer.from(rgba.buffer, rgba.byteOffset, rgba.length), hasAlpha, meta.icc, 1, false, exifTiff ? { exifTiff } : null);
   // Raw RGB as PPM for MozJPEG (exact decoded pixels, no colour conversion)
   const ppm = Buffer.allocUnsafe(width * height * 3);
   for (let i = 0, j = 0; i < rgba.length; i += 4, j += 3) { ppm[j] = rgba[i]; ppm[j + 1] = rgba[i + 1]; ppm[j + 2] = rgba[i + 2]; }
   const ppmFile = Buffer.concat([Buffer.from(`P6\n${width} ${height}\n255\n`, 'ascii'), ppm]);
-  return { png, ppm: ppmFile, width, height, hasAlpha, icc: meta.icc, exifSeg, exifTiff: meta.exif };
+  return { png, ppm: ppmFile, width, height, hasAlpha, icc: meta.icc, exifSeg, exifTiff };
 }
 
 /** PNG from packed 8-bit rows (c = 1 gray or 3 RGB) without touching single pixels. */
-function encodePNGraw(width, height, c, data, icc, level = 1) {
+function encodePNGraw(width, height, c, data, icc, level = 1, meta = null) {
   const stride = width * c;
   const raw = Buffer.allocUnsafe((stride + 1) * height);
   for (let y = 0, o = 0; y < height; y++, o += stride + 1) { raw[o] = 0; data.copy(raw, o + 1, y * stride, (y + 1) * stride); }
@@ -245,6 +261,7 @@ function encodePNGraw(width, height, c, data, icc, level = 1) {
   ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4); ihdr[8] = 8; ihdr[9] = c === 1 ? 0 : 2;
   const parts = [Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr)];
   if (icc) parts.push(chunk('iCCP', Buffer.concat([Buffer.from('ICC Profile\0\0', 'latin1'), zlib.deflateSync(icc)])));
+  appendPngMeta(parts, meta);
   parts.push(chunk('IDAT', zlib.deflateSync(raw, { level })), chunk('IEND', Buffer.alloc(0)));
   return Buffer.concat(parts);
 }

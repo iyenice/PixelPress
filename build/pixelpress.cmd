@@ -7,7 +7,7 @@ if defined PP_CP if not "%PP_CP%"=="65001" "%SystemRoot%\System32\chcp.com" 6500
 set "PP_TMP=%TEMP%"
 if not defined PP_TMP set "PP_TMP=%TMP%"
 if not defined PP_TMP set "PP_TMP=%~dp0"
-set "PP_EXIT_FILE=%PP_TMP%\pixelpress-exit-%RANDOM%-%RANDOM%-%RANDOM%.txt"
+set "PP_EXIT_FILE=%PP_TMP%\pp-exit-%RANDOM%-%RANDOM%-%RANDOM%.txt"
 if exist "%PP_EXIT_FILE%" del "%PP_EXIT_FILE%" >nul 2>&1
 "%~dp0PixelPress.exe" --cli %* 2>nul | "%SystemRoot%\System32\findstr.exe" /R "^"
 set "PP_CODE=1"

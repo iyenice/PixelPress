@@ -153,7 +153,7 @@ const OPTS = { mode: 'smart', speed: 'balanced', target: 80, formats: { jpegli: 
   }
 
   // ---- generational loss: feed the output back in 4 more times
-  if (!args.has('--quick') || true) {
+  if (!args.has('--quick')) {
     // Re-running on our own output must be a no-op (marker detected); a forced
     // re-optimisation (reoptimize) is also measured so drift stays visible.
     const f = 'iphone17_12mp.jpg';
