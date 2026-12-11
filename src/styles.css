@@ -189,3 +189,12 @@ button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visi
   .spin{animation:none;border-color:var(--accent)}
   #barFill,.drop{transition:none}
 }
+
+/* 1.2: presets, resize and metadata */
+.side .row{gap:8px;margin-bottom:6px}
+.side .row select{flex:1;min-width:0}
+input.num,input.txt{background:var(--panel2);border:1px solid var(--line);border-radius:7px;padding:7px 8px;color:var(--text);font:inherit;min-width:0}
+input.num{width:86px}
+input.txt{flex:1}
+.btn.mini{padding:6px 10px;font-size:12px}
+input.num:disabled{opacity:.45}

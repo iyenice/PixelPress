@@ -10,7 +10,7 @@ const { runBatch } = require('./pipeline');
 
 const DEFAULT_OPTS = {
   mode: 'smart', speed: 'instant', target: 80, formats: { jpegli: true, mozjpeg: true, webp: false, avif: false, jxl: false },
-  compatMargin: 10, pngLossy: false, heicAlwaysConvert: false, autoRotate: true, outputMode: 'sub', progressive: true, progressiveLevel: 'auto', chroma444: false,
+  compatMargin: 10, pngLossy: false, heicAlwaysConvert: false, autoRotate: true, outputMode: 'sub', progressive: true, progressiveLevel: 'auto', chroma444: false, resize: null, metadata: 'all',
   keepDates: true, threads: 4, avifSpeed: 6, oxipngLevel: 3, minSavings: 5, skipBelowQuality: 75,
 };
 
@@ -26,6 +26,10 @@ Options
   --speed <s>          instant (default), fast, balanced, max
   --quality <n>        quality target 60-95 (default 80 = Auto)
   --pack <mode>        JPEG packing: auto (default), smallest, faster, fastest
+  --resize <m:n>       make photos smaller: long:2048, width:1920, height:1080, percent:50 or mp:12
+                       (never enlarges; PNG files are not resized)
+  --metadata <mode>    all (default), no-location (remove GPS and place names), none (remove
+                       everything except the colour profile)
   --jobs <n>           photos processed at the same time (default: CPU cores, max 16)
   --min-saving <n>     keep the original if the saving is under n percent (default 5)
   --skip-below <n>     do not re-compress JPEGs below this quality (default 75, 0 = off)
@@ -36,6 +40,7 @@ Options
 
 Exit code: 0 all fine, 1 at least one file failed, 2 wrong arguments.`;
 
+const { resizeSpec } = require('./inputs');
 const CLI_PACK = { auto: 'auto', smallest: 2, faster: 1, fastest: 0 };
 
 function parseCli(argv) {
@@ -51,6 +56,8 @@ function parseCli(argv) {
     else if (a === '--quality') o.opts.target = num(next(), 60, 95, '--quality');
     else if (a === '--pack') { const v = next(); if (!Object.prototype.hasOwnProperty.call(CLI_PACK, v)) throw new Error('--pack must be auto, smallest, faster or fastest'); o.opts.progressiveLevel = CLI_PACK[v]; }
     else if (a === '--jobs') o.opts.threads = Math.round(num(next(), 1, 64, '--jobs'));
+    else if (a === '--resize') { const v = next(); const r = resizeSpec(v); if (!r) throw new Error('--resize needs long:<px>, width:<px>, height:<px>, percent:<1-99> or mp:<megapixels>'); o.opts.resize = r; }
+    else if (a === '--metadata') { const v = next(); if (!['all', 'no-location', 'none'].includes(v)) throw new Error('--metadata must be all, no-location or none'); o.opts.metadata = v; }
     else if (a === '--min-saving') o.opts.minSavings = num(next(), 0, 50, '--min-saving');
     else if (a === '--skip-below') o.opts.skipBelowQuality = num(next(), 0, 95, '--skip-below');
     else if (a === '--no-rotate') o.opts.autoRotate = false;
@@ -71,7 +78,7 @@ async function runCli(argv) {
   if (missing.length) { console.log('Error: not found: ' + missing.join(', ')); return 2; }
   process.env.PIXELPRESS_JOURNAL = path.join(app.getPath('userData'), `cli-journal-${process.pid}.log`); // per-process CLI journal, recovered on GUI startup if crashed
   const files = await expandPaths(c.paths);
-  if (!files.length) { console.log('No supported images found (JPEG, HEIC, PNG).'); return 0; }
+  if (!files.length) { console.log('No supported images found (JPEG, HEIC, PNG, WebP, TIFF).'); return 0; }
   if (c.outRoot) await fsp.mkdir(c.outRoot, { recursive: true });
   const mb = (n) => (n / 1048576).toFixed(2) + ' MB';
   const rows = new Array(files.length); let done = 0;

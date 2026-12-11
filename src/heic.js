@@ -328,7 +328,7 @@ function exifSegment(tiff) {
 }
 
 /** Decode the primary image of a HEIC/HEIF buffer to PNG (with ICC), plus metadata. */
-async function heicToPng(buf) {
+async function heicDecode(buf) {
   if (!Buffer.isBuffer(buf) && !(buf instanceof Uint8Array)) throw new Error('HEIC: invalid input buffer');
   const L = lib();
   if (L.ready) await L.ready;
@@ -354,15 +354,23 @@ async function heicToPng(buf) {
   for (let i = 3; i < rgba.length; i += 4) if (rgba[i] !== 255) { hasAlpha = true; break; }
   const meta = heifMetadata(buf);
   const exifTiff = meta.exif ? resetOrientation(meta.exif) : null;
+  return { rgba: Buffer.from(rgba.buffer, rgba.byteOffset, rgba.length), width, height, hasAlpha, icc: meta.icc, exifTiff };
+}
+
+/** Decoded pixels + metadata -> the work files the encoders read (PNG, and a PPM for MozJPEG). */
+function rasterToInput({ rgba, width, height, hasAlpha, icc, exifTiff, xmp }) {
   const exifSeg = exifTiff ? exifSegment(exifTiff) : null;
-  const png = encodePNG(width, height, Buffer.from(rgba.buffer, rgba.byteOffset, rgba.length), hasAlpha, meta.icc, 1, false, exifTiff ? { exifTiff } : null);
-  // Raw RGB as PPM for MozJPEG (exact decoded pixels, no colour conversion)
+  const meta = exifTiff || xmp ? { exifTiff: exifTiff || null, xmp: xmp || null } : null;
+  const png = encodePNG(width, height, rgba, hasAlpha, icc, 1, false, meta);
   const ppm = Buffer.allocUnsafe(width * height * 3);
   for (let i = 0, j = 0; i < rgba.length; i += 4, j += 3) { ppm[j] = rgba[i]; ppm[j + 1] = rgba[i + 1]; ppm[j + 2] = rgba[i + 2]; }
   const ppmFile = Buffer.concat([Buffer.from(`P6\n${width} ${height}\n255\n`, 'ascii'), ppm]);
-  return { png, ppm: ppmFile, width, height, hasAlpha, icc: meta.icc, exifSeg, exifTiff };
+  return { png, ppm: ppmFile, width, height, hasAlpha, icc, exifSeg, exifTiff, xmp: xmp || null };
 }
 
+async function heicToPng(buf) {
+  return rasterToInput(await heicDecode(buf));
+}
 /** PNG from packed 8-bit rows (c = 1 gray or 3 RGB) without touching single pixels. */
 function encodePNGraw(width, height, c, data, icc, level = 1, meta = null) {
   const stride = width * c;
@@ -376,4 +384,4 @@ function encodePNGraw(width, height, c, data, icc, level = 1, meta = null) {
   parts.push(chunk('IDAT', zlib.deflateSync(raw, { level })), chunk('IEND', Buffer.alloc(0)));
   return Buffer.concat(parts);
 }
-module.exports = { heicToPng, heifMetadata, resetOrientation, encodePNG, encodePNGraw, exifSegment };
+module.exports = { heicToPng, heicDecode, rasterToInput, heifMetadata, resetOrientation, encodePNG, encodePNGraw, exifSegment };

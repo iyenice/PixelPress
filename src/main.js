@@ -97,7 +97,7 @@ const E2E = process.env.PIXELPRESS_E2E ? JSON.parse(process.env.PIXELPRESS_E2E) 
 
 ipcMain.handle('pick-files', async () => {
   if (E2E) return safety.expandPaths(E2E.files || []);
-  const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'], filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'jfif', 'heic', 'heif', 'png'] }] });
+  const r = await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'], filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'jfif', 'heic', 'heif', 'png', 'webp', 'tif', 'tiff'] }] });
   return r.canceled ? [] : safety.expandPaths(r.filePaths);
 });
 
@@ -113,7 +113,7 @@ ipcMain.handle('pick-output', async () => {
   return r.canceled ? null : r.filePaths[0];
 });
 
-const OPEN_EXT = new Set(['.jpg', '.jpeg', '.jfif', '.png', '.heic', '.heif', '.webp', '.avif', '.jxl']);
+const OPEN_EXT = new Set(['.jpg', '.jpeg', '.jfif', '.png', '.heic', '.heif', '.webp', '.avif', '.jxl', '.tif', '.tiff']);
 ipcMain.handle('reveal', (_e, p) => { if (typeof p === 'string' && p) shell.showItemInFolder(p); });
 ipcMain.handle('open', (_e, p) => {
   if (typeof p !== 'string' || !OPEN_EXT.has(path.extname(p).toLowerCase())) return '';

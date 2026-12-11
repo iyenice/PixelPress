@@ -1,4 +1,4 @@
-PixelPress 1.1.0 - perceptual photo compressor for Windows
+PixelPress 1.2.0 - perceptual photo compressor for Windows
 ==========================================================
 
 Start: unzip anywhere, double-click PixelPress.exe (no installation).
@@ -38,6 +38,20 @@ Third-party tools and licenses: resources\bin\licenses
 
 Version 1.0.0 is the first stable release (10 Dec 2026). It follows the development builds
 numbered 1.0 to 1.4.6 and the 1.5.0 release candidate, and replaces all of them.
+
+What's new in 1.2.0
+- Resize (Resize & metadata in the left panel, or --resize): long edge, width, height, percent
+  or megapixels. Never enlarges. The HDR layer is resized with the photo. PNG files are not resized.
+- Metadata (same place, or --metadata): keep everything (default), remove location (GPS position
+  and place names; everything else stays), or remove all (only the colour profile stays; the HDR
+  layer goes too because it needs its metadata). Also applied to photos that are not
+  re-compressed: those are repacked without changing a pixel.
+- Presets: save the current settings under a name and switch between them (Preset in the left
+  panel). "Default" restores the factory settings.
+- New input formats: WebP and TIFF (8/16-bit grey or RGB, uncompressed, LZW, Deflate, PackBits,
+  JPEG). They are converted to JPEG like HEIC. Camera data, colour profile and XMP are carried
+  over. Not supported: animated WebP, CMYK / Lab / floating-point TIFF, multi-page TIFF (only the
+  largest picture is used).
 
 What's new in 1.1.0 (internal rework, same results)
 - The engine was split into modules and the window, HEIC and native code hardened. On 430

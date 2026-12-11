@@ -17,6 +17,10 @@ const {
 } = require('./runtime');
 const {
   sniff,
+  metaSegmentsFromJpeg,
+  extractMpf,
+  jpegTrailer,
+  jpegOrientation,
   jpegCheckResult,
   optimizedBy,
   imageDims,
@@ -50,6 +54,18 @@ const {
 } = require('./safety');
 
 const sniffExt = (e) => /^\.(jpe?g|jfif)$/i.test(e || '');
+const { metaPolicy, applyMetaPolicy, resizeTarget, foreignDims } = require('./inputs');
+const NO_STRIP = 'The metadata could not be removed from this file without re-compressing it - skipped, original untouched';
+/** Would the metadata policy change this JPEG? (Used when the file is otherwise kept as it is.) */
+async function jpegNeedsStrip(src, pol) {
+  if (pol === 'all') return false;
+  const buf = await fsp.readFile(src);
+  if (sniff(buf) !== 'jpeg') return false;
+  if (applyMetaPolicy(metaSegmentsFromJpeg(buf) || [], pol).changed) return true;
+  if (pol !== 'none') return false;
+  const mpf = extractMpf(buf);
+  return !!((mpf && !mpf.invalid) || jpegTrailer(buf, mpf));
+}
 
 async function compressOne(file, opts, outRoot, onStage) {
   return serializeSrc(file.path, async () => {
@@ -59,7 +75,7 @@ async function compressOne(file, opts, outRoot, onStage) {
       try { const buf = Buffer.alloc(256 * 1024); const { bytesRead } = await fd.read(buf, 0, buf.length, 0); head = buf.subarray(0, bytesRead); }
       finally { await fd.close(); }
     } catch {}
-    const need = memEstimate(head && imageDims(head), opts.speed);
+    const need = memEstimate(head && (imageDims(head) || foreignDims(head)), opts.speed);
     onStage('Waiting for memory');
     const got = await memAcquire(need);
     onStage('Reading file'); // the memory wait is over: never leave that label on a photo that is being worked on
@@ -74,11 +90,14 @@ async function compressOneInner(file, opts, outRootIn, onStage) {
   // Original stays as it is - unless a lossless repack (identical pixels) saves at least 2 %.
   const keepOrRepack = async (note, extra, summary = [], keepExt = null) => {
     const jext = keepExt || (path.extname(src).toLowerCase() === '.jfif' ? '.jpg' : path.extname(src));
-    if (opts.losslessFallback !== false && /\.(jpe?g|jfif)$/i.test(keepExt || src)) {
+    const pol = metaPolicy(opts);
+    if ((opts.losslessFallback !== false || pol !== 'all') && /\.(jpe?g|jfif)$/i.test(keepExt || src)) {
       onStage('Lossless repack');
       if (!tmp) tmp = await mkWorkDir();
       const ll = await losslessRepack(src, tmp, opts);
-      if (ll && ll.size <= file.size * (1 - Math.max(0, opts.minLosslessSavings ?? 2) / 100)) {
+      const saves = ll && opts.losslessFallback !== false && ll.size <= file.size * (1 - Math.max(0, opts.minLosslessSavings ?? 2) / 100);
+      if (ll && (saves || ll.stripped)) {
+        if (ll.stripped) { const t = pol === 'none' ? 'Metadata removed (colour profile kept)' : 'Location data removed'; if (!note.includes(t)) note = [...note, t]; }
         const f = path.join(tmp, ll.file);
         await verifyOutput(f, ll.dims);
         const st = await fsp.stat(src);
@@ -90,6 +109,7 @@ async function compressOneInner(file, opts, outRootIn, onStage) {
         return { ok: true, dest, newSize: ll.size, keptOriginal: false, lossless: true, winner: { ...LOSSLESS_WIN }, candidates: summary, errors: errs, ...extra };
       }
     }
+    if (await jpegNeedsStrip(src, pol)) throw new Error(NO_STRIP); // never hand back a copy that still carries what was to be removed
     if (opts.outputMode === 'overwrite') return { ok: true, dest: src, newSize: file.size, keptOriginal: true, winner: null, candidates: summary, errors: note, ...extra };
     const dest = await copyKeptOriginal(src, jext, opts, outRoot);
     return { ok: true, dest, newSize: file.size, keptOriginal: true, winner: null, candidates: summary, errors: note, ...extra };
@@ -103,16 +123,20 @@ async function compressOneInner(file, opts, outRootIn, onStage) {
       if (sniff(hb) === 'jpeg') {
         const rawExt = path.extname(src), lowExt = rawExt.toLowerCase();
         const jExt = /^\.(jpe?g|jfif)$/.test(lowExt) ? (lowExt === '.jfif' ? '.jpg' : rawExt) : '.jpg';
-        const by = optimizedBy(hb);
+        // A resize re-encodes the photo anyway: the "leave it alone" checks do not apply then.
+        const d0 = imageDims(hb), o0 = jpegOrientation(hb);
+        const willResize = !!(d0 && resizeTarget(o0 >= 5 && o0 <= 8 ? d0.h : d0.w, o0 >= 5 && o0 <= 8 ? d0.w : d0.h, opts.resize));
+        const by = willResize ? null : optimizedBy(hb);
         if (by) {
           const note = [`Already optimized by ${by} - kept as is (re-compressing would add loss)`];
+          if (metaPolicy(opts) !== 'all') return await keepOrRepack(note, { alreadyOptimized: by }, [], jExt);
           if (opts.outputMode === 'overwrite') return { ok: true, dest: src, newSize: file.size, keptOriginal: true, winner: null, candidates: [], errors: note, alreadyOptimized: by };
           const dest = await copyKeptOriginal(src, jExt, opts, outRoot);
           return { ok: true, dest, newSize: file.size, keptOriginal: true, winner: null, candidates: [], errors: note, alreadyOptimized: by };
         }
         // Already heavily compressed (messaging apps, web downloads): re-compressing only adds loss.
         const q = jpegQuality(hb), minQ = opts.skipBelowQuality ?? 75;
-        if (q != null && minQ > 0 && q < minQ) {
+        if (!willResize && q != null && minQ > 0 && q < minQ) {
           // Still verify the JPEG isn't truncated or damaged before treating it as a valid kept file.
           if (!tmp) tmp = await mkWorkDir();
           await fsp.copyFile(src, path.join(tmp, 'chk.jpg'));
@@ -134,6 +158,7 @@ async function compressOneInner(file, opts, outRootIn, onStage) {
     if (!winner) {
       if (!errors.length || errors.every((x) => /skipped/.test(x))) {
         // Nothing applicable (e.g. transparent HEIC with JPEG-only output): keep the original untouched.
+        if (b.ctx.metaStripped) throw new Error(NO_STRIP);
         const note = ['No enabled format supports this image (transparency) - original kept'];
         if (opts.outputMode === 'overwrite') return { ok: true, dest: src, newSize: file.size, keptOriginal: true, winner: null, candidates: summary, errors: note };
         const dest = await copyKeptOriginal(src, ext, opts, outRoot);
@@ -144,6 +169,7 @@ async function compressOneInner(file, opts, outRootIn, onStage) {
       if (errors.length && errors.every((x) => /- rejected$|skipped/.test(x))) {
         const note = ['No result passed the quality check at this target - original kept', ...errors];
         if (!b.ctx.isHeic && sniffExt(ext)) return await keepOrRepack(note, {}, summary, ext.toLowerCase() === '.jfif' ? '.jpg' : ext);
+        if (b.ctx.metaStripped) throw new Error(NO_STRIP);
         if (opts.outputMode === 'overwrite') return { ok: true, dest: src, newSize: file.size, keptOriginal: true, winner: null, candidates: summary, errors: note };
         const dest = await copyKeptOriginal(src, ext, opts, outRoot);
         return { ok: true, dest, newSize: file.size, keptOriginal: true, winner: null, candidates: summary, errors: note };
@@ -158,7 +184,10 @@ async function compressOneInner(file, opts, outRootIn, onStage) {
     const sameExt = (winner.ext === '.jpg' && /\.jpe?g$/i.test(src)) || (winner.ext === '.png' && /\.png$/i.test(src));
     let outExt = sameExt ? path.extname(src) : winner.ext;
     let newSize = winner.size;
-    const forceConvert = b.ctx.isHeic && opts.heicAlwaysConvert;
+    const jpegSource = !b.ctx.isHeic && /\.(jpe?g|jfif)$/i.test(ext);
+    // A resized picture, or one whose metadata was removed and that cannot be repacked losslessly
+    // (HEIC, WebP, TIFF, PNG), is always written: keeping the original would undo what was asked.
+    const forceConvert = (b.ctx.isHeic && opts.heicAlwaysConvert) || !!b.ctx.resized || (!!b.ctx.metaStripped && !jpegSource);
     const minSave = Math.max(0, opts.minSavings ?? 5) / 100;
     if (newSize > file.size * (1 - minSave) && !forceConvert) {
       errors.push(newSize < file.size ? `Saving under ${Math.round(minSave * 100)}% - original kept` : 'Already as small as it can get at this quality - original kept');

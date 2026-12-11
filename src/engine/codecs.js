@@ -48,6 +48,10 @@ const {
   exifMake,
   looksLikeGraphic,
 } = require('./media');
+const {
+  WEBP_EXT, TIFF_EXT, resizeTarget, resample, metaPolicy, applyMetaPolicy, minimalExifTiff, exifSetDims, exifSegOf, xmpSegOf,
+  rewriteJpegMeta, decodeWebp, decodeTiff,
+} = require('./inputs');
 
 // ---------------------------------------------------------------- quality presets
 // target: SSIMULACRA2 score. baMax: Butteraugli max-norm limit (final validation).
@@ -258,7 +262,7 @@ const LOSSLESS = {
     label: 'PNG (oxipng)', ext: '.png', family: 'png', forPng: true,
     encode: (ctx, out) => {
       const raw = ctx.opts.oxipngLevel != null && Number.isFinite(+ctx.opts.oxipngLevel) ? +ctx.opts.oxipngLevel : 2;
-      return run('oxipng', ['-o', String(Math.min(6, Math.max(0, Math.round(raw)))), '--strip', 'safe', '--alpha', '-q', '--out', out, ctx.inName], ctx.tmp);
+      return run('oxipng', ['-o', String(Math.min(6, Math.max(0, Math.round(raw)))), '--strip', ctx.metaStripped ? 'all' : 'safe', '--alpha', '-q', '--out', out, ctx.inName], ctx.tmp);
     },
   },
   jxl: {
@@ -483,17 +487,22 @@ async function buildCandidates(file, opts, onStage) {
   // Real format from the file's first bytes (a PNG named .jpg, a JPEG named .png, ...).
   const kind = sniff(head);
   if (!kind) throw new Error(head.length ? 'Not a supported image (unknown or damaged file)' : 'Empty file');
-  const isHeic = kind === 'heic', isJpeg = kind === 'jpeg';
+  // "isHeic" = any input that is decoded and converted (HEIC, WebP, TIFF): never re-saved in its own format.
+  const isHeic = kind === 'heic' || kind === 'webp' || kind === 'tiff', isJpeg = kind === 'jpeg';
   const rawExt = path.extname(src), lowExt = rawExt.toLowerCase();
   const ext = isJpeg ? (/^\.(jpe?g|jfif)$/.test(lowExt) ? rawExt : '.jpg')
-    : isHeic ? (HEIC_EXT.has(lowExt) ? rawExt : '.heic')
+    : kind === 'heic' ? (HEIC_EXT.has(lowExt) ? rawExt : '.heic')
+    : kind === 'webp' ? (WEBP_EXT.has(lowExt) ? rawExt : '.webp')
+    : kind === 'tiff' ? (TIFF_EXT.has(lowExt) ? rawExt : '.tif')
     : (lowExt === '.png' ? rawExt : '.png');
   const tmp = await mkWorkDir();
-  try { return await buildCandidatesIn(file, opts, onStage, { src, head, isHeic, isJpeg, ext, tmp }); }
+  try { return await buildCandidatesIn(file, opts, onStage, { src, head, isHeic, isJpeg, ext, tmp, kind }); }
   catch (e) { await fsp.rm(tmp, { recursive: true, force: true }).catch(() => {}); throw e; } // never leave temp files behind
 }
 
-async function buildCandidatesIn(file, opts, onStage, { src, head, isHeic, isJpeg, ext, tmp }) {
+async function buildCandidatesIn(file, opts, onStage, { src, head, isHeic, isJpeg, ext, tmp, kind }) {
+  const pol = metaPolicy(opts);
+  const note = (t) => { (ctx.notes = ctx.notes || []).push(t); };
   const ctx = { tmp, inName: 'in' + (isJpeg ? '.jpg' : '.png'), isJpeg, wasJpeg: isJpeg, isHeic, opts };
   ctx.gates = qualityGates(opts);
   ctx.speed = SPEED[opts.speed] || SPEED.balanced;
@@ -521,14 +530,37 @@ async function buildCandidatesIn(file, opts, onStage, { src, head, isHeic, isJpe
     }
   }
   if (isHeic) {
-    onStage('Decoding HEIC');
-    const h = await heic.heicToPng(head);
+    onStage(kind === 'webp' ? 'Decoding WebP' : kind === 'tiff' ? 'Decoding TIFF' : 'Decoding HEIC');
+    let raw = kind === 'webp' ? await decodeWebp(head, tmp) : kind === 'tiff' ? await decodeTiff(head) : await heic.heicDecode(head);
+    if (raw.pages > 1) note(`TIFF with ${raw.pages} pages - only the largest picture was converted`);
+    let segs = [raw.exifTiff ? exifSegOf(raw.exifTiff) : null, raw.xmp ? xmpSegOf(raw.xmp) : null, ...(raw.icc ? iccSegments(raw.icc) : [])].filter(Boolean);
+    let exifTooBig = !!(raw.exifTiff && !segs.some((x) => segIs(x, 0xe1, 'Exif\0')));
+    ctx.hadMake = !!exifMake(segs);
+    if (pol !== 'all') {
+      const r = applyMetaPolicy(segs, pol);
+      if (r.changed || (pol === 'none' && exifTooBig)) { segs = r.segs; ctx.metaStripped = true; if (pol === 'none') exifTooBig = false; }
+    }
+    const rz = resizeTarget(raw.width, raw.height, opts.resize);
+    if (rz) {
+      onStage('Resizing');
+      if (raw.hasAlpha) raw = { ...raw, rgba: await resample(raw.rgba, raw.width, raw.height, 4, rz.w, rz.h), width: rz.w, height: rz.h };
+      else {
+        const n = raw.width * raw.height, rgb = Buffer.allocUnsafe(n * 3);
+        for (let i = 0, j = 0; i < n * 4; i += 4, j += 3) { rgb[j] = raw.rgba[i]; rgb[j + 1] = raw.rgba[i + 1]; rgb[j + 2] = raw.rgba[i + 2]; }
+        const small = await resample(rgb, raw.width, raw.height, 3, rz.w, rz.h), m = rz.w * rz.h, rgba = Buffer.allocUnsafe(m * 4);
+        for (let i = 0, j = 0; j < m * 3; i += 4, j += 3) { rgba[i] = small[j]; rgba[i + 1] = small[j + 1]; rgba[i + 2] = small[j + 2]; rgba[i + 3] = 255; }
+        raw = { ...raw, rgba, width: rz.w, height: rz.h };
+      }
+      ctx.resized = true; segs = exifSetDims(segs, rz.w, rz.h);
+    }
+    if (kind !== 'heic') segs = exifSetDims(segs, raw.width, raw.height); // TIFF/WebP camera data may describe another size
+    const exifNow = segs.find((x) => segIs(x, 0xe1, 'Exif\0')), xmpNow = segs.find((x) => segIs(x, 0xe1, 'http://ns.adobe.com/xap/1.0/\0'));
+    const h = heic.rasterToInput({ ...raw, exifTiff: exifNow ? exifNow.buf.subarray(10) : (exifTooBig ? raw.exifTiff : null), xmp: xmpNow ? xmpNow.buf.subarray(33) : null });
     await fsp.writeFile(path.join(tmp, ctx.inName), h.png);
     await fsp.writeFile(path.join(tmp, 'src.ppm'), h.ppm);
-    ctx.metaSegs = [...(h.exifSeg ? [{ marker: 0xe1, buf: h.exifSeg }] : []), ...(h.icc ? iccSegments(h.icc) : [])];
+    ctx.metaSegs = segs;
     if (h.exifTiff) {
-      const exifData = h.exifSeg ? h.exifSeg.subarray(4) : Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), h.exifTiff]);
-      await fsp.writeFile(path.join(tmp, 'exif.bin'), exifData);
+      await fsp.writeFile(path.join(tmp, 'exif.bin'), Buffer.concat([Buffer.from('Exif\0\0', 'latin1'), h.exifTiff]));
       ctx.exifFile = 'exif.bin';
     }
     head = h.png;
@@ -544,19 +576,42 @@ async function buildCandidatesIn(file, opts, onStage, { src, head, isHeic, isJpe
     if (ctx.mpf && ctx.mpf.invalid) (ctx.notes = ctx.notes || []).push('The HDR layer (gain map) in this file was already damaged or cut off - not carried over');
     ctx.dims = imageDims(head);
     ctx.src444 = isJpeg && jpegSampling(head) === '444';
+    const o0 = isJpeg ? jpegOrientation(head) : 1;
+    ctx.hadMake = !!exifMake(ctx.metaSegs);
+    if (pol !== 'all') {
+      const r = applyMetaPolicy(ctx.metaSegs, pol);
+      const extras = isJpeg && pol === 'none' && ((ctx.mpf && !ctx.mpf.invalid) || ctx.trailer);
+      if (r.changed || extras) {
+        ctx.metaSegs = r.segs; ctx.metaStripped = true;
+        if (pol === 'none' && ctx.mpf) ctx.mpf = null; // an HDR layer needs the metadata that describes it
+        if (ctx.trailer) { ctx.trailer = null; ctx.notes = (ctx.notes || []).filter((x) => !/^Extra data stored after the image/.test(x)); note('Extra data stored after the image (motion photo, camera extras) removed with the metadata'); }
+        // a photo that stays sideways still needs its orientation
+        if (pol === 'none' && isJpeg && o0 > 1 && opts.autoRotate === false) ctx.metaSegs = [exifSegOf(minimalExifTiff(o0)), ...ctx.metaSegs];
+        // the work copy must not carry what was removed (WebP/AVIF/JPEG XL encoders read it from there)
+        if (isJpeg) await fsp.writeFile(path.join(tmp, ctx.inName), rewriteJpegMeta(head, ctx.metaSegs));
+      }
+    }
+    if (!isJpeg && opts.resize && resizeTarget(ctx.dims ? ctx.dims.w : 0, ctx.dims ? ctx.dims.h : 0, opts.resize)) note('Resize is not applied to PNG files');
     // Auto-rotate: make the pixels upright and set EXIF orientation to 1, so every viewer
     // shows the photo correctly. Skipped when an intact HDR gain map would end up misaligned.
-    const o = isJpeg ? jpegOrientation(head) : 1;
+    const o = o0;
     const hasGain = !!(ctx.mpf && !ctx.mpf.invalid);
-    if (o > 1 && o <= 8 && opts.autoRotate !== false) {
-      onStage('Rotating upright');
+    const wantRotate = o > 1 && o <= 8 && opts.autoRotate !== false;
+    // Resize target for the picture as it is displayed (a sideways photo has width and height swapped).
+    const shown = ctx.dims ? (o >= 5 && o <= 8 ? { w: ctx.dims.h, h: ctx.dims.w } : ctx.dims) : null;
+    const rz0 = isJpeg && shown ? resizeTarget(shown.w, shown.h, opts.resize) : null;
+    if (wantRotate || rz0) {
+      onStage(wantRotate ? 'Rotating upright' : 'Resizing');
       // Photos with an HDR gain map: rotate the gain map too, or leave everything as it was.
-      const rotSec = hasGain ? await rotateSecondaries(ctx.mpf, o, tmp).catch(() => null) : null;
-      if (!hasGain || rotSec) {
+      const scale = rz0 && shown ? rz0.w / shown.w : 1;
+      let rotSec = wantRotate && hasGain ? await rotateSecondaries(ctx.mpf, o, tmp, scale).catch(() => null) : null;
+      const doRotate = wantRotate && (!hasGain || !!rotSec);
+      if (!rotSec && rz0 && hasGain) rotSec = await rotateSecondaries(ctx.mpf, 1, tmp, scale).catch(() => null); // resize only
+      if (doRotate || rz0) {
         let rotatedFast = false;
         const app14 = isJpeg ? extractApp14(head) : [];
         // Fast path: lossless DCT-domain rotation via jpegtran -perfect (avoids full decode + 72 MB PNG encode).
-        if (isJpeg && !ctx.quirk && !jpegNeedsDecode(head) && JPEGTRAN_ORIENT[o]) {
+        if (doRotate && !rz0 && isJpeg && !ctx.quirk && !jpegNeedsDecode(head) && JPEGTRAN_ORIENT[o]) {
           const rotPath = path.join(tmp, 'rot.jpg');
           const runJt = (withRev) => slotted(1, () => run('jpegtran', [...(withRev ? ['-revert'] : []), '-perfect', '-copy', 'icc', ...JPEGTRAN_ORIENT[o], '-outfile', 'rot.jpg', ctx.inName], tmp));
           let jr = await runJt(jpegtranHasRevert);
@@ -594,11 +649,19 @@ async function buildCandidatesIn(file, opts, onStage, { src, head, isHeic, isJpe
           const d = await slotted(1, () => run('djpeg', ['-outfile', 'raw.pnm', ctx.inName], tmp));
           if ((d.code === 0 || jpegCheckResult(d) === 'quirk') && fs.existsSync(path.join(tmp, 'raw.pnm'))) {
             try {
-              const up = orientRaw(readPnm(await fsp.readFile(path.join(tmp, 'raw.pnm'))), o);
+              let up = readPnm(await fsp.readFile(path.join(tmp, 'raw.pnm')));
+              if (doRotate) up = orientRaw(up, o);
               const iccSeg = (ctx.metaSegs || []).filter((x) => segIs(x, 0xe2, 'ICC_PROFILE'));
               const icc = iccSeg.length ? Buffer.concat(iccSeg.slice().sort((a, b) => a.buf[16] - b.buf[16]).map((x) => x.buf.subarray(18))) : null;
-              ctx.metaSegs = exifUpright(ctx.metaSegs, o);
+              if (doRotate) ctx.metaSegs = exifUpright(ctx.metaSegs, o);
               if (rotSec) { ctx.mpf.secondaries = rotSec; ctx.metaSegs = fixContainerLengths(ctx.metaSegs, rotSec); }
+              if (rz0) {
+                // stored size of the target: swapped back when the photo stays sideways
+                const tw = !doRotate && o >= 5 && o <= 8 ? rz0.h : rz0.w, th = !doRotate && o >= 5 && o <= 8 ? rz0.w : rz0.h;
+                onStage('Resizing');
+                up = { w: tw, h: th, c: up.c, data: await resample(up.data, up.w, up.h, up.c, tw, th) };
+                ctx.resized = true; ctx.metaSegs = exifSetDims(ctx.metaSegs, tw, th);
+              }
               const pmeta = extractPngMeta(ctx.metaSegs);
               await fsp.writeFile(path.join(tmp, 'in.png'), heic.encodePNGraw(up.w, up.h, up.c, up.data, icc, 0, pmeta));
               if (pmeta && pmeta.exifTiff) {
@@ -609,8 +672,8 @@ async function buildCandidatesIn(file, opts, onStage, { src, head, isHeic, isJpe
               const needPpm = !ctx.speed.oneShot || opts.instantCheck === true;
               if (needPpm) await fsp.writeFile(path.join(tmp, 'src.ppm'), Buffer.concat([Buffer.from(`${up.c === 1 ? 'P5' : 'P6'}\n${up.w} ${up.h}\n255\n`, 'ascii'), up.data]));
               await fsp.rm(path.join(tmp, 'raw.pnm'), { force: true });
-              ctx.inName = 'in.png'; ctx.isJpeg = false; ctx.ppm = needPpm ? 'src.ppm' : null; ctx.rotated = o; ctx.dims = { w: up.w, h: up.h };
-            } catch (e) { /* unsupported (e.g. CMYK): keep the orientation tag */ }
+              ctx.inName = 'in.png'; ctx.isJpeg = false; ctx.ppm = needPpm ? 'src.ppm' : null; if (doRotate) ctx.rotated = o; ctx.dims = { w: up.w, h: up.h };
+            } catch (e) { if (rz0) throw new Error('Resize failed: ' + String((e && e.message) || e)); /* else unsupported (e.g. CMYK): keep the orientation tag */ }
           }
         }
       }
@@ -640,6 +703,8 @@ async function buildCandidatesIn(file, opts, onStage, { src, head, isHeic, isJpe
   const candidates = [];
   const errors = [];
   const errors0 = errors;
+  if (ctx.metaStripped) note(pol === 'none' ? 'Metadata removed (colour profile kept)' : (!isJpeg && !isHeic ? 'Location found - all metadata removed from this PNG (it cannot be removed on its own there)' : 'Location data removed'));
+  if (ctx.resized && ctx.dims) note(`Resized to ${ctx.dims.w} x ${ctx.dims.h}`);
   ctx.scorer = new Scorer(tmp, ctx.inName);
   ctx.scorer.refName = ctx.inName;
   let pctx = null;
@@ -814,10 +879,18 @@ async function losslessRepack(src, tmp, opts) {
     const [h1, h2] = await Promise.all([sha256File(path.join(tmp, 'll_a.pnm')), sha256File(path.join(tmp, 'll_b.pnm'))]);
     await fsp.rm(path.join(tmp, 'll_a.pnm'), { force: true }); await fsp.rm(path.join(tmp, 'll_b.pnm'), { force: true });
     if (h1 !== h2) return null;
-    const mpf0 = extractMpf(buf);
-    const out = finalizeJpeg({ metaSegs: metaSegmentsFromJpeg(buf) || [], mpf: mpf0, trailer: jpegTrailer(buf, mpf0), gates: { target: 'lossless' } }, coreBuf);
+    let mpf0 = extractMpf(buf), trailer = jpegTrailer(buf, mpf0), segs = metaSegmentsFromJpeg(buf) || [], stripped = false;
+    const pol = metaPolicy(opts);
+    if (pol !== 'all') {
+      const r = applyMetaPolicy(segs, pol);
+      if (r.changed || (pol === 'none' && ((mpf0 && !mpf0.invalid) || trailer))) {
+        segs = r.segs; stripped = true; trailer = null;
+        if (pol === 'none') { mpf0 = null; const o = jpegOrientation(buf); if (o > 1 && o <= 8) segs = [exifSegOf(minimalExifTiff(o)), ...segs]; }
+      }
+    }
+    const out = finalizeJpeg({ metaSegs: segs, mpf: mpf0, trailer, gates: { target: 'lossless' } }, coreBuf);
     await fsp.writeFile(path.join(tmp, 'll.jpg'), out);
-    return { file: 'll.jpg', size: out.length, dims: imageDims(buf) };
+    return { file: 'll.jpg', size: out.length, dims: imageDims(buf), stripped };
   } catch { return null; }
 }
 

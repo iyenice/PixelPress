@@ -17,6 +17,18 @@
       </div>
     </div>
 
+    <details id="presetBox">
+      <summary>Preset <span class="sum" id="presetSum"></span></summary>
+      <div class="row">
+        <select id="preset" aria-label="Preset"></select>
+        <button type="button" id="presetDel" class="btn mini" title="Delete this preset" aria-label="Delete this preset">&#10005;</button>
+      </div>
+      <div class="row">
+        <input type="text" id="presetName" class="txt" maxlength="40" placeholder="Save current settings as…" aria-label="New preset name">
+        <button type="button" id="presetSave" class="btn mini">Save</button>
+      </div>
+    </details>
+
     <section>
       <h3>Mode</h3>
       <div class="seg" id="modeSeg" role="group" aria-label="Compression mode">
@@ -65,7 +77,30 @@
       <label class="lbl" for="margin">Prefer compatible formats unless a newer one saves at least <span class="val" id="marginVal">10%</span></label>
       <input type="range" id="margin" min="0" max="40" step="1" value="10" class="full">
       <label class="chk"><input type="checkbox" id="pngLossy"> Allow lossy encoding for PNGs</label>
-      <label class="chk"><input type="checkbox" id="heicAlwaysConvert"> Convert HEIC to JPEG even if larger</label>
+      <label class="chk"><input type="checkbox" id="heicAlwaysConvert"> Convert HEIC, WebP and TIFF to JPEG even if larger</label>
+    </details>
+
+    <details id="rzBox">
+      <summary>Resize &amp; metadata <span class="sum" id="rzSum"></span></summary>
+      <label class="lbl" for="resizeMode">Resize <span class="hint">never enlarges</span></label>
+      <div class="row">
+        <select id="resizeMode" aria-label="Resize mode">
+          <option value="none">Keep size</option>
+          <option value="long">Long edge (px)</option>
+          <option value="width">Width (px)</option>
+          <option value="height">Height (px)</option>
+          <option value="percent">Percent</option>
+          <option value="mp">Megapixels</option>
+        </select>
+        <input type="number" id="resizeValue" class="num" min="1" max="100000" step="1" value="2048" aria-label="Resize value">
+      </div>
+      <label class="lbl" for="metadata">Metadata</label>
+      <select id="metadata">
+        <option value="all">Keep everything</option>
+        <option value="no-location">Remove location</option>
+        <option value="none">Remove all</option>
+      </select>
+      <p class="note" id="rzNote"></p>
     </details>
 
     <section>

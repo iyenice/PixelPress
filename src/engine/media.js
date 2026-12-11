@@ -6,7 +6,7 @@ const os = require('os');
 const zlib = require('zlib');
 const { APP_VERSION, run, slotted } = require('./runtime');
 
-const INPUT_EXT = new Set(['.jpg', '.jpeg', '.jfif', '.png', '.heic', '.heif']);
+const INPUT_EXT = new Set(['.jpg', '.jpeg', '.jfif', '.png', '.heic', '.heif', '.webp', '.tif', '.tiff']);
 const HEIC_EXT = new Set(['.heic', '.heif']);
 const ISO_GAINMAP = 'urn:iso:std:iso:ts:21496:-1\0'; // ISO HDR gain-map marker (iPhone 17, Android)
 
@@ -23,6 +23,8 @@ function sniff(b) {
   }
   if (b.length >= 8 && b.readUInt32BE(0) === 0x89504e47) return 'png';
   if (b.length >= 12 && b.toString('latin1', 4, 8) === 'ftyp' && /^(heic|heix|hevc|hevx|heim|heis|mif1|msf1)$/.test(b.toString('latin1', 8, 12))) return 'heic';
+  if (b.length >= 16 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') return 'webp';
+  if (b.length >= 16 && ((b[0] === 0x49 && b[1] === 0x49 && b[2] === 42 && b[3] === 0) || (b[0] === 0x4d && b[1] === 0x4d && b[2] === 0 && b[3] === 42))) return 'tiff';
   return null;
 }
 
@@ -259,7 +261,7 @@ function attachMpf(primary, mpf) {
  *  exactly; the small gain map is re-encoded at (at least) its original quality, and all its
  *  metadata segments (Apple/ISO gain-map XMP, ICC, ...) are kept byte for byte.
  *  Returns new secondaries, or null if any image could not be handled (then nothing is rotated). */
-async function rotateSecondaries(mpf, o, tmp) {
+async function rotateSecondaries(mpf, o, tmp, scale = 1) {
   const out = [];
   for (let k = 0; k < mpf.secondaries.length; k++) {
     const src = mpf.secondaries[k];
@@ -270,7 +272,11 @@ async function rotateSecondaries(mpf, o, tmp) {
     const d = await slotted(1, () => run('djpeg', ['-outfile', pnm, inF], tmp));
     if (d.code !== 0) return null;
     const img = readPnm(await fsp.readFile(path.join(tmp, pnm)));
-    const up = orientPixels(img, o);
+    let up = orientPixels(img, o);
+    if (scale < 1) { // resized photo: the gain map shrinks by the same factor
+      const nw = Math.max(1, Math.round(up.w * scale)), nh = Math.max(1, Math.round(up.h * scale));
+      up = { w: nw, h: nh, rgba: await require('./inputs').resample(up.rgba, up.w, up.h, 4, nw, nh) };
+    }
     let pnmOut;
     if (img.c === 1) {
       const g = Buffer.allocUnsafe(up.w * up.h);
@@ -669,7 +675,7 @@ async function looksLikeGraphic(ctx) {
   const pre = ctx.graphicPnm;
   ctx.graphicPnm = null;
   const cleanup = () => (pre ? fsp.rm(path.join(ctx.tmp, pre), { force: true }).catch(() => {}) : Promise.resolve());
-  if ((!ctx.wasJpeg && !ctx.isJpeg) || exifMake(ctx.metaSegs)) { await cleanup(); return false; }
+  if ((!ctx.wasJpeg && !ctx.isJpeg) || (ctx.hadMake != null ? ctx.hadMake : exifMake(ctx.metaSegs))) { await cleanup(); return false; }
   let pnm = pre;
   if (!pnm || !fs.existsSync(path.join(ctx.tmp, pnm))) {
     if (!ctx.isJpeg) return false;

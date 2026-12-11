@@ -12,7 +12,20 @@ const defaults = {
   mode: 'smart', speed: 'instant', target: 80, formats: { jpegli: true, mozjpeg: true, webp: false, avif: false, jxl: false },
   compatMargin: 10, pngLossy: false, heicAlwaysConvert: false, autoRotate: true, outputMode: 'sub', progressive: true, progressiveLevel: 'auto', chroma444: false,
   keepDates: true, threads: 4, avifSpeed: 6, oxipngLevel: 3, minSavings: 5, skipBelowQuality: 75,
+  resize: { mode: 'none', value: 2048 }, metadata: 'all',
 };
+const RESIZE_MODES = ['none', 'long', 'width', 'height', 'percent', 'mp'];
+const RESIZE_DEF = { long: 2048, width: 1920, height: 1080, percent: 50, mp: 12 };
+const META_MODES = ['all', 'no-location', 'none'];
+function normResize(r) {
+  const mode = pickEnum(r && r.mode, RESIZE_MODES, 'none');
+  let value = Number(r && r.value);
+  if (!Number.isFinite(value) || value <= 0) value = RESIZE_DEF[mode] || 2048;
+  if (mode === 'percent') value = Math.max(1, Math.min(99, Math.round(value)));
+  else if (mode === 'mp') value = Math.max(0.1, Math.min(400, Math.round(value * 10) / 10));
+  else value = Math.max(16, Math.min(100000, Math.round(value)));
+  return { mode, value };
+}
 const VALID_MODES = ['smart', 'lossless'];
 const VALID_SPEEDS = ['instant', 'fast', 'balanced', 'max'];
 const FMT_KEYS = ['jpegli', 'mozjpeg', 'webp', 'avif', 'jxl'];
@@ -49,7 +62,10 @@ function sanitizeSettings(raw) {
     oxipngLevel: clampInt(r.oxipngLevel, 1, 6, defaults.oxipngLevel),
     minSavings: clampInt(r.minSavings, 0, 20, defaults.minSavings),
     skipBelowQuality: clampInt(r.skipBelowQuality, 0, 90, defaults.skipBelowQuality),
+    resize: normResize(r.resize),
+    metadata: pickEnum(r.metadata, META_MODES, defaults.metadata),
   };
+  if (typeof r.preset === 'string') out.preset = r.preset.slice(0, 40);
   if (r.threadsAuto === true) out.threadsAuto = true;
   return out;
 }
@@ -144,6 +160,38 @@ paintFmtSum();
 slider('margin', 'compatMargin', 'marginVal', (v) => v + '%');
 check('pngLossy', 'pngLossy');
 check('heicAlwaysConvert', 'heicAlwaysConvert');
+
+// ---------------- resize & metadata ----------------
+const RZ_UNIT = { long: 'px', width: 'px', height: 'px', percent: '%', mp: 'MP' };
+function paintRz() {
+  const r = S.resize, off = r.mode === 'none';
+  $('resizeMode').value = r.mode;
+  $('resizeValue').disabled = off;
+  $('resizeValue').step = r.mode === 'mp' ? '0.1' : '1';
+  if (document.activeElement !== $('resizeValue')) $('resizeValue').value = off ? '' : r.value;
+  const rzTxt = off ? '' : (r.mode === 'long' ? `long edge ${r.value} px` : r.mode === 'width' ? `width ${r.value} px` : r.mode === 'height' ? `height ${r.value} px` : r.mode === 'percent' ? `${r.value} %` : `${r.value} MP`);
+  const mdTxt = S.metadata === 'no-location' ? 'no location' : S.metadata === 'none' ? 'no metadata' : '';
+  $('rzSum').textContent = [rzTxt, mdTxt].filter(Boolean).join(' · ') || 'off';
+  $('metadata').value = S.metadata;
+  const notes = [];
+  if (!off) notes.push('Resized photos are always written, also when they are already small files. PNG files are not resized.');
+  if (S.metadata === 'none') notes.push('Removes camera data, dates inside the file, location, captions and the HDR layer. The colour profile stays.');
+  if (S.metadata === 'no-location') notes.push('Removes GPS position and place names; everything else stays. Data stored after the image (motion photo) is dropped from photos that had a location.');
+  $('rzNote').textContent = notes.join(' ');
+}
+$('resizeMode').addEventListener('change', () => {
+  const mode = pickEnum($('resizeMode').value, RESIZE_MODES, 'none');
+  S.resize = normResize({ mode, value: mode === S.resize.mode ? S.resize.value : RESIZE_DEF[mode] });
+  save(); paintRz();
+});
+$('resizeValue').addEventListener('input', () => {
+  const v = Number($('resizeValue').value);
+  if (!Number.isFinite(v) || v <= 0) return;
+  S.resize = normResize({ mode: S.resize.mode, value: v }); save(); paintRz();
+});
+$('resizeValue').addEventListener('blur', paintRz);
+$('metadata').addEventListener('change', () => { S.metadata = pickEnum($('metadata').value, META_MODES, 'all'); save(); paintRz(); });
+paintRz();
 const progSel = $('progressiveLevel');
 S.progressiveLevel = normProg(S.progressiveLevel);
 progSel.value = String(S.progressiveLevel);
@@ -175,6 +223,81 @@ API.cpuCount().then((n) => {
   $('threads').value = S.threads;
   $('threadsVal').textContent = S.threads;
 }).catch(() => {});
+
+// ---------------- saved presets ----------------
+// A preset is a named copy of the settings that decide what comes out (not where it is saved
+// and not how many jobs run).
+const PRESET_LS = 'pixelpress.presets.v1';
+const PRESET_KEYS = ['mode', 'speed', 'target', 'formats', 'compatMargin', 'pngLossy', 'heicAlwaysConvert', 'autoRotate', 'progressive',
+  'progressiveLevel', 'chroma444', 'keepDates', 'minSavings', 'skipBelowQuality', 'resize', 'metadata'];
+const DEFAULT_PRESET = 'Default';
+const presetOf = (src) => { const o = {}; for (const k of PRESET_KEYS) o[k] = JSON.parse(JSON.stringify(src[k])); return o; };
+function loadUserPresets() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PRESET_LS) || '{}');
+    const out = {};
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      for (const [name, v] of Object.entries(raw).slice(0, 50)) {
+        const n = String(name).slice(0, 40).trim();
+        if (n && n !== DEFAULT_PRESET) out[n] = presetOf(sanitizeSettings(v));
+      }
+    }
+    return out;
+  } catch { return {}; }
+}
+let userPresets = loadUserPresets();
+const savePresets = () => { try { localStorage.setItem(PRESET_LS, JSON.stringify(userPresets)); } catch {} };
+const presetByName = (name) => (name === DEFAULT_PRESET ? presetOf(defaults) : userPresets[name] || null);
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+function paintPresetBox() {
+  const sel = $('preset');
+  const names = [DEFAULT_PRESET, ...Object.keys(userPresets).sort((a, b) => a.localeCompare(b))];
+  const cur = names.includes(S.preset) ? S.preset : '';
+  const escO = (t) => String(t).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  sel.innerHTML = (cur ? '' : '<option value="">Custom (not saved)</option>') + names.map((n) => `<option value="${escO(n)}">${escO(n)}</option>`).join('');
+  sel.value = cur;
+  $('presetDel').disabled = !cur || cur === DEFAULT_PRESET;
+  const p = cur ? presetByName(cur) : null;
+  const changed = p && !sameJson(p, presetOf(S));
+  $('presetSum').textContent = cur ? cur + (changed ? ' (changed)' : '') : 'custom';
+}
+/** Put a preset into S and into every control, through the controls' own handlers. */
+function applyPreset(name) {
+  const p = presetByName(name); if (!p) return;
+  const next = sanitizeSettings({ ...S, ...p });
+  const click = (segId, v) => { const b = $(segId).querySelector(`button[data-v="${v}"]`); if (b) b.click(); };
+  const setCheck = (id, v) => { const el = $(id); if (el.checked !== !!v) { el.checked = !!v; el.dispatchEvent(new Event('change', { bubbles: true })); } };
+  const setSlider = (id, v) => { const el = $(id); el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); };
+  click('modeSeg', next.mode); click('speedSeg', next.speed);
+  setSlider('target', next.target);
+  document.querySelectorAll('[data-fmt]').forEach((cb) => { const v = !!next.formats[cb.dataset.fmt]; if (cb.checked !== v) { cb.checked = v; cb.dispatchEvent(new Event('change', { bubbles: true })); } });
+  setSlider('margin', next.compatMargin);
+  setCheck('pngLossy', next.pngLossy); setCheck('heicAlwaysConvert', next.heicAlwaysConvert); setCheck('autoRotate', next.autoRotate);
+  setCheck('progressive', next.progressive); setCheck('chroma444', next.chroma444); setCheck('keepDates', next.keepDates);
+  $('progressiveLevel').value = String(next.progressiveLevel); $('progressiveLevel').dispatchEvent(new Event('change', { bubbles: true }));
+  setSlider('minSavings', next.minSavings); setSlider('skipBelowQuality', next.skipBelowQuality);
+  S.resize = next.resize; S.metadata = next.metadata; paintRz();
+  S.preset = name; save(); paintPresetBox();
+}
+$('preset').addEventListener('change', () => { const n = $('preset').value; if (n) applyPreset(n); });
+$('presetSave').addEventListener('click', () => {
+  const name = ($('presetName').value || '').trim().slice(0, 40) || (S.preset && S.preset !== DEFAULT_PRESET ? S.preset : '');
+  if (!name) { $('presetName').focus(); return; }
+  if (name === DEFAULT_PRESET) { alert('"Default" is built in. Choose another name.'); return; }
+  if (userPresets[name] && name !== S.preset && !confirm(`Replace the preset "${name}"?`)) return;
+  userPresets[name] = presetOf(S); savePresets();
+  S.preset = name; save(); $('presetName').value = ''; paintPresetBox();
+});
+$('presetDel').addEventListener('click', () => {
+  const n = $('preset').value;
+  if (!n || n === DEFAULT_PRESET || !userPresets[n]) return;
+  if (!confirm(`Delete the preset "${n}"?`)) return;
+  delete userPresets[n]; savePresets();
+  delete S.preset; save(); paintPresetBox();
+});
+// keep the "(changed)" mark current whenever any setting control is used
+for (const ev of ['change', 'input', 'click']) document.addEventListener(ev, () => setTimeout(paintPresetBox, 0));
+paintPresetBox();
 
 const outSel = $('outputMode');
 outSel.value = S.outputMode === 'overwrite' ? 'overwrite' : 'sub';
@@ -256,7 +379,7 @@ function rowHtml(f, i) {
   else status = '<span class="pill">queued</span>';
   const w = r.winner;
   const winner = w ? `<span class="win">${esc(w.label)}<small>${esc(w.setting)}</small></span>` : (r.ok ? '<span class="win"><small>original kept</small></span>' : '');
-  const canCompare = r.ok && !r.keptOriginal && !f.overwritten && r.dest && r.dest.toLowerCase() !== f.path.toLowerCase() && /\.(jpe?g|png|webp|avif)$/i.test(r.dest) && !/\.hei[cf]$/i.test(f.path);
+  const canCompare = r.ok && !r.keptOriginal && !f.overwritten && r.dest && r.dest.toLowerCase() !== f.path.toLowerCase() && /\.(jpe?g|png|webp|avif)$/i.test(r.dest) && !/\.(hei[cf]|tiff?)$/i.test(f.path);
   const hasDetail = (r.candidates && r.candidates.length) || (r.errors && r.errors.length);
   return `<tr data-i="${i}">
     <td><div class="fname">${esc(baseName(f.path))}</div><div class="fdir">${esc(dirName(f.path))}</div></td>
@@ -833,7 +956,7 @@ async function singleAnalyze() {
   }
   single.id = res ? res.id : single.id;
   single.res = res || { ok: false, error: 'Analysis failed.' };
-  const fallbackOrig = single.res.original ? fileUrl(single.res.original) : (!/\.hei[cf]$/i.test(single.file.path) ? fileUrl(single.file.path) : '');
+  const fallbackOrig = single.res.original ? fileUrl(single.res.original) : (!/\.(hei[cf]|tiff?)$/i.test(single.file.path) ? fileUrl(single.file.path) : '');
   if (!single.res.ok || !single.res.candidates || !single.res.candidates.length) {
     $('sErr').textContent = single.res.error || (single.res.errors || []).join('\n') || 'No result.';
     loadSingleCompare(fallbackOrig, fallbackOrig, 'Preview unavailable.');
@@ -866,7 +989,7 @@ function singleSelect(key) {
     </div>`;
   }).join('');
   $('sRightTag').textContent = `${c.label} ▶`;
-  const origSrc = res.original ? fileUrl(res.original) : (single.file && !/\.hei[cf]$/i.test(single.file.path) ? fileUrl(single.file.path) : '');
+  const origSrc = res.original ? fileUrl(res.original) : (single.file && !/\.(hei[cf]|tiff?)$/i.test(single.file.path) ? fileUrl(single.file.path) : '');
   const candSrc = c.preview ? fileUrl(c.preview) : origSrc;
   loadSingleCompare(origSrc, candSrc, c.preview ? 'Could not load preview for this candidate.' : 'Preview unavailable for this format.');
   syncSingleButtons();

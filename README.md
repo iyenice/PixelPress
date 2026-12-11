@@ -12,7 +12,9 @@ This repository is source only: there is no ready-to-run download. See **Buildin
 - **Never makes things worse:** a file is kept as it is when the saving is under 5 %, when it is already heavily compressed, or when it was already optimized. Where possible such files get a lossless repack (identical pixels).
 - **Safe replacing:** in "Replace originals" mode the new file is written, verified and compared before the original goes to the Recycle Bin. "Undo last batch" puts everything back.
 - **Refuses damaged input:** truncated or corrupt JPEGs are left untouched with a clear message; CMYK print files are never converted.
-- **Command line:** `pixelpress.cmd <files or folders> [--out folder | --replace] [--speed instant|fast|balanced|max] [--quality 60-95] [--pack auto|smallest|faster|fastest] [--jobs n] [--report file.csv]`.
+- **Resize and metadata control:** optional resize (long edge, width, height, percent, megapixels; never enlarges), and a choice to keep all metadata, remove only the location, or remove everything except the colour profile. Settings can be saved as named presets.
+- **Inputs:** JPEG, HEIC, PNG, WebP and TIFF.
+- **Command line:** `pixelpress.cmd <files or folders> [--out folder | --replace] [--speed instant|fast|balanced|max] [--quality 60-95] [--pack auto|smallest|faster|fastest] [--resize long:2048] [--metadata all|no-location|none] [--jobs n] [--report file.csv]`.
 
 `build/README.txt` is the user guide that ships with the app, including the change history.
 
@@ -60,6 +62,7 @@ node tests/audit_fixes_test.js   # standalone audit regression tests
 node tests/run_tests.js          # full corpus regression suite
 node tests/undo_cli_test.js      # undo, folder structure, command line
 node tests/win_audit_test.js     # header parsing, dates, packing, Windows specifics
+node tests/inputs_test.js        # resize, metadata options, WebP and TIFF input
 node tests/stress_test.js <dir>  # stop mid-batch, full disk, name clashes, odd names (needs 12+ JPEGs)
 ```
 
@@ -69,7 +72,7 @@ The sample photos the regression suite uses are not included (some are personal,
 
 ## Status and known limits
 
-Version 1.0.0 was the first stable release; 1.0.1 and 1.0.2 are fixes-only updates. 1.1.0 restructures the code into modules without changing results. Known limits:
+Version 1.0.0 was the first stable release; 1.0.1 and 1.0.2 are fixes-only updates. 1.1.0 restructures the code into modules without changing results. 1.2.0 adds resize, metadata options, presets and WebP/TIFF input. Known limits:
 
 - HEIC → JPEG does not keep the HDR gain map.
 - Balanced and Maximum: the Butteraugli check skips up to 511 px at the right and bottom edge.
