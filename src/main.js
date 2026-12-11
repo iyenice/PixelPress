@@ -480,7 +480,7 @@ function fixContainerLengths(segs, secondaries) {
   });
 }
 
-const APP_VERSION = (() => { try { return require('../package.json').version; } catch { return '1.0.0'; } })();
+const APP_VERSION = (() => { try { return require('../package.json').version; } catch { return '1.0.1'; } })();
 /** Insert (or replace) a PixelPress COM marker so later runs can recognise optimized files. */
 function addComment(buf, text) {
   const j = jpegSegments(buf);

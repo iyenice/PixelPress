@@ -1,4 +1,4 @@
-PixelPress 1.0.0 - perceptual photo compressor for Windows
+PixelPress 1.0.1 - perceptual photo compressor for Windows
 ==========================================================
 
 Start: unzip anywhere, double-click PixelPress.exe (no installation).
@@ -38,6 +38,19 @@ Third-party tools and licenses: resources\bin\licenses
 
 Version 1.0.0 is the first stable release (10 Dec 2026). It follows the development builds
 numbered 1.0 to 1.4.6 and the 1.5.0 release candidate, and replaces all of them.
+
+What's new in 1.0.1 (fixes only)
+- Balanced / Maximum: the Butteraugli check now really runs on black-and-white photos (it was
+  silently skipped), and a rejected result is replaced by a properly re-checked one.
+- Low-quality JPEGs are checked for damage before they are kept or repacked.
+- Adobe colour marker kept on lossless repack and lossless rotation; metadata kept for WebP,
+  AVIF and JPEG XL outputs of rotated photos; PNG metadata stored after the image data is read.
+- Safer when two copies run (window + command line): work folders, journals and exit files no
+  longer collide; the same file listed twice is processed once at a time.
+- Replace mode: clearer message and safe recovery if the last rename fails after the original
+  went to the Recycle Bin. Stop also stops the quality checker at once.
+- Window: batch and single-image runs cannot overlap; quality slider tops out at 95 like the
+  command line; the window runs sandboxed and cannot navigate away or open other file types.
 
 What's new in 1.0.0 (stabilisation, no new features)
 - Disk-full, missing-file, permission and file-in-use errors are shown in plain words.

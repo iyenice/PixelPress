@@ -242,8 +242,11 @@ int main(int argc, char** argv) {
       const ImageBundle* R = refMain();
       jxl::ImageMetadata meta0 = R ? *R->metadata() : *cand.Main().metadata(), meta1 = *cand.Main().metadata();
       jxl::ImageMetadata rgbMeta0 = meta0, rgbMeta1 = meta1;
-      rgbMeta0.color_encoding = jxl::ColorEncoding::LinearSRGB(false);
-      rgbMeta1.color_encoding = jxl::ColorEncoding::LinearSRGB(false);
+      // Grey images stay grey (linear): a grey -> RGB transform is refused by the colour
+      // management, which silently skipped the Butteraugli check for black-and-white photos.
+      const bool g0 = R ? R->IsGray() : cand.Main().IsGray(), g1 = cand.Main().IsGray();
+      rgbMeta0.color_encoding = jxl::ColorEncoding::LinearSRGB(g0);
+      rgbMeta1.color_encoding = jxl::ColorEncoding::LinearSRGB(g1);
       for (const Rect& r : PickCrops(refW, refH, kTile, hf0, hf1)) {
         if (!R) break;
         auto a0 = Crop(*R, &meta0, r.x, r.y, r.w, r.h);
@@ -251,8 +254,8 @@ int main(int argc, char** argv) {
         if (!a0 || !a1) continue;
         ImageBundle s0(mm, &rgbMeta0), s1(mm, &rgbMeta1);
         const ImageBundle *l0 = nullptr, *l1 = nullptr;
-        if (!jxl::TransformIfNeeded(*a0, jxl::ColorEncoding::LinearSRGB(false), cms, nullptr, &s0, &l0) ||
-            !jxl::TransformIfNeeded(*a1, jxl::ColorEncoding::LinearSRGB(false), cms, nullptr, &s1, &l1)) continue;
+        if (!jxl::TransformIfNeeded(*a0, jxl::ColorEncoding::LinearSRGB(g0), cms, nullptr, &s0, &l0) ||
+            !jxl::TransformIfNeeded(*a1, jxl::ColorEncoding::LinearSRGB(g1), cms, nullptr, &s1, &l1)) continue;
         jxl::JxlButteraugliComparator comp(params, cms);
         ImageF diffmap; float score = -1.f;
         if (!comp.SetReferenceImage(*l0) || !comp.CompareWith(*l1, &diffmap, &score)) continue;
