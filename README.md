@@ -2,7 +2,7 @@
 
 A photo compressor for Windows. It makes JPEG and HEIC photos from phones and cameras much smaller at the same resolution, keeps them visually the same, and keeps their metadata. Batch or single image, no installation.
 
-**Download:** see [Releases](../../releases) for `PixelPress-1.0.0-win-x64.zip`. Unzip anywhere and run `PixelPress.exe`. The app is unsigned, so Windows SmartScreen may ask for "More info" → "Run anyway".
+This repository is source only: there is no ready-to-run download. See **Building** below.
 
 ## What it does
 
@@ -38,10 +38,10 @@ Result files are in `tests/reference/`.
 
 ## Building
 
-The encoders are not in this repository; the release zip contains them under `resources/bin` with their licences.
+The encoder binaries are not in this repository; `THIRD_PARTY.txt` lists them with versions and licences.
 
 1. `npm install` (only dependency: `libheif-js`).
-2. Put the encoder binaries in `bin/` (take them from a release zip, or build them: `build/build.sh` cross-compiles the own tools with MinGW-w64 from libjxl 0.11.1 and MozJPEG 4.1.5).
+2. Put the encoder binaries in `bin/`: `build/build.sh` cross-compiles the own tools (cjpegli, ppscore, MozJPEG cjpeg/djpeg/jpegtran, ppdate) with MinGW-w64 from libjxl 0.11.1 and MozJPEG 4.1.5; the others (cjxl, cwebp, avifenc, oxipng and their decoders) are the official upstream Windows builds.
 3. `npx electron .` to run from source, or `build/pack.sh` to package (the script has the author's paths in it; adjust them).
 
 ## Tests
