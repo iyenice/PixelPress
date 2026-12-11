@@ -1,0 +1,94 @@
+PixelPress 1.0.0 - perceptual photo compressor for Windows
+==========================================================
+
+Start: unzip anywhere, double-click PixelPress.exe (no installation).
+Windows SmartScreen may warn because the app is unsigned: "More info" -> "Run anyway".
+
+Quality presets (Settings > Quality target)
+- Auto (default): JPEGmini-level. SSIMULACRA2 80 + grain-retention floor + Butteraugli check
+  on the riskiest areas. On 56 of your own photos this saved more than JPEGmini at the same
+  median score (see the engineering report).
+- High (85), Strict (90), Web (75), or any value with the slider.
+  Note: a score of 90 is "very high quality", not a guarantee of being visually lossless.
+
+Speed
+- Instant (default): like JPEGmini - one Jpegli pass at a measured setting, no quality checks.
+  About 0.5 s per photo. On 56 of your photos this setting saved 45% with no photo below
+  SSIMULACRA2 78 (JPEGmini: 38% saved, 11 photos below 78).
+- Fast: Jpegli only, up to 3 attempts, no Butteraugli check (about 10x faster than 1.1).
+- Balanced: Jpegli and MozJPEG compete, one final Butteraugli check.
+- Maximum: all enabled encoders, finer search.
+
+Auto-rotate (on by default, Advanced settings)
+- Photos with an EXIF rotation/mirror tag are turned upright for real (exact, no resampling)
+  and the tag is set to "normal", so every viewer, website and printer shows them correctly.
+- Photos with an intact HDR gain map have their gain map rotated along with the photo so it stays
+  aligned (if a gain map cannot be rotated, both the photo and gain map keep their original orientation).
+
+What is preserved
+- EXIF (camera, date, GPS, exposure, orientation), XMP, IPTC and colour profiles (Display P3).
+- iPhone/Android HDR gain maps, when the original still contains them (photo services often
+  strip them on export).
+- Files already optimized by PixelPress or JPEGmini are left untouched (re-compressing adds loss).
+- Damaged/truncated JPEGs are refused instead of re-encoded.
+
+Memory: large photos are scheduled so they fit in about half of your RAM.
+
+Third-party tools and licenses: resources\bin\licenses
+
+Version 1.0.0 is the first stable release (10 Dec 2026). It follows the development builds
+numbered 1.0 to 1.4.6 and the 1.5.0 release candidate, and replaces all of them.
+
+What's new in 1.0.0 (stabilisation, no new features)
+- Disk-full, missing-file, permission and file-in-use errors are shown in plain words.
+- Two batches can never run at the same time; a second one waits for the first.
+- New stress test (stop mid-batch, full disk, full temp folder, name clashes, odd and long names).
+
+What's new in 1.4.5 and 1.4.6
+- Shorter left panel: "Encoders & formats" is folded (the line shows what is selected) and the
+  quality explanation moved into a tooltip.
+- A photo that is being read or checked now says so ("Reading file", "Checking file"). Before,
+  it kept showing "Waiting for memory" until the first encode started, which looked like a hang
+  on large or slow-to-read files.
+
+What's new in 1.4.3 and 1.4.4 (code audit and speed work on Windows)
+- Speed: lossless jpegtran fast-path for auto-rotate on MCU-aligned JPEGs (automatic pixel fallback
+  otherwise), merged single-pass damage + screenshot check for EXIF-less JPEGs, faster output
+  verification (-fast), and full CPU core utilization in CLI mode.
+- JPEG packing (--pack auto|smallest|faster|fastest, and Advanced > "JPEG packing"): Auto uses
+  Faster (-p 1, ~45% faster encode for ~1.4% size) in Instant mode and Smallest (-p 2) in Fast,
+  Balanced, and Maximum modes.
+- Files with padding or filler bytes in the header keep their EXIF, XMP, IPTC, colour profile and
+  HDR gain map (1.4.2 compressed them but dropped this data). CMYK detection works on them too.
+- Samsung-style photos that needed rotating are now rotated.
+- "Date created" is also kept on files that are copied unchanged, and is set in batches of up to
+  40 files per call (Cancel-safe, with command-line length cap and per-file fallback).
+- HEIC photos with very large EXIF no longer fail.
+- Window: jobs slider above 8 cores, Compare disabled in replace mode, statistics after Undo.
+- PixelPress.exe now shows the right version number.
+
+What's new in 1.4.2 (from a 5,000-file reference run)
+- Photos from some Samsung phones and files with padded headers were wrongly refused as "damaged".
+- Data stored after the image (Samsung extras, Android motion-photo video) is now carried over
+  unchanged instead of being dropped.
+- Screenshot detection no longer mistakes photos with a large black or white area for graphics.
+- File extensions keep their case (.JPG stays .JPG).
+
+What's new in 1.4
+- Fix: in 1.3.0 the Instant mode ran an experimental per-photo check by mistake. It made files
+  larger and processing slower. Instant is back to its standard setting.
+- Chosen output folder keeps the folder structure of what you dropped.
+- Advanced settings: "Keep original if saving is under" and "Don't re-compress JPEGs below quality".
+- Undo last batch: removes the outputs, or puts replaced originals back from the Recycle Bin.
+- Command line: pixelpress.cmd <files or folders> [--out folder | --replace] [--speed fast]
+  [--quality 85] [--pack auto] [--jobs 8] [--report report.csv]. Run "pixelpress --help" for all options.
+
+What's new in 1.3
+- Lossless repack: photos that are not re-compressed (already heavily compressed, or under 5 % saving)
+  are repacked without changing a single pixel when that saves at least 2 %.
+- Screenshot and graphic detection: stricter quality and full colour detail for text and interfaces.
+  Photos with camera information are never treated as screenshots.
+- File creation date ("Date created") is kept, as well as the modified date.
+- Black-and-white photos stay black-and-white when rotated; 4:4:4 colour detail is kept with MozJPEG.
+- Damaged JPEGs are left untouched with a clear message; CMYK print files are never converted to RGB.
+- Arithmetic-coded JPEGs, wrongly named files (a PNG called .jpg) and very small images are handled.

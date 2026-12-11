@@ -1,0 +1,8 @@
+node_modules/
+bin/
+out/
+*.zip
+*.log
+tests/last_report.json
+tests/corpus/*
+!tests/corpus/MANIFEST.sha256

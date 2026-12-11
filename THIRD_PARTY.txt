@@ -1,0 +1,18 @@
+PixelPress 1.0.0 - bundled tools
+
+Built by PixelPress from unmodified upstream sources (x86-64, MinGW-w64, static):
+- cjpegli.exe   Google jpegli encoder, libjxl v0.11.1 (BSD-3-Clause)          https://github.com/libjxl/libjxl
+- ppscore.exe   PixelPress quality checker: SSIMULACRA2 (Cloudinary) and Butteraugli (Google)
+                from libjxl v0.11.1 tools, with a cached-reference / low-memory driver (BSD-3-Clause)
+- mozcjpeg.exe  MozJPEG 4.1.5 cjpeg (IJG + BSD-3-Clause + zlib licenses)     https://github.com/mozilla/mozjpeg
+  Static dependencies: libjpeg-turbo, highway, brotli, skcms, lcms2, libpng, zlib.
+
+Official upstream Windows builds:
+- cjxl.exe, djxl.exe, ssimulacra2.exe  libjxl v0.11.1 (BSD-3-Clause)
+- cwebp.exe, dwebp.exe                 libwebp 1.5.0 (BSD-3-Clause)
+- avifenc.exe, avifdec.exe             libavif v1.3.0 (BSD-2-Clause)
+- oxipng.exe                           oxipng 9.1.5 (MIT)
+- libheif (WebAssembly, in app)        libheif-js 1.19.8 (LGPL-3.0)
+- djpeg.exe     MozJPEG 4.1.5 djpeg (decoder used for exact auto-rotate)
+- jpegtran.exe  MozJPEG 4.1.5 jpegtran (lossless repack and lossless rotation)
+- ppdate.exe    PixelPress helper (native/ppdate.c): sets the Windows "Date created" of output files

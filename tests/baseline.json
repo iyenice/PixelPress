@@ -1,0 +1,65 @@
+{
+ "heic_12mp.heic": {
+  "size": 978771,
+  "kept": false,
+  "winner": "Jpegli",
+  "s2": 80.356365,
+  "ms": 23806
+ },
+ "heic_alpha.heic": {
+  "size": 41465,
+  "kept": true,
+  "winner": null,
+  "s2": null,
+  "ms": 49
+ },
+ "iphone17_12mp.jpg": {
+  "size": 496144,
+  "kept": false,
+  "winner": "Jpegli",
+  "s2": 80.34943,
+  "ms": 17861
+ },
+ "iphone17_24mp_detailed.jpg": {
+  "size": 5332557,
+  "kept": false,
+  "winner": "Jpegli",
+  "s2": 80.806381,
+  "ms": 53272
+ },
+ "iphone17_gainmap_24mp.jpg": {
+  "size": 1315492,
+  "kept": false,
+  "winner": "Jpegli",
+  "s2": 80.591872,
+  "ms": 44504
+ },
+ "iptc_xmp.jpg": {
+  "size": 122447,
+  "kept": false,
+  "winner": "Jpegli",
+  "s2": 80.905594,
+  "ms": 715
+ },
+ "nikon_gps.jpg": {
+  "size": 124802,
+  "kept": false,
+  "winner": "Jpegli",
+  "s2": 80.00666,
+  "ms": 530
+ },
+ "png_exif_xmp.png": {
+  "size": 371115,
+  "kept": false,
+  "winner": "Jpegli",
+  "s2": 81.254873,
+  "ms": 9877
+ },
+ "rotated_exif6.jpg": {
+  "size": 87424,
+  "kept": false,
+  "winner": "Jpegli",
+  "s2": 80.324712,
+  "ms": 614
+ }
+}
