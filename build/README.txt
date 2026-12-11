@@ -1,4 +1,4 @@
-PixelPress 1.0.2 - perceptual photo compressor for Windows
+PixelPress 1.1.0 - perceptual photo compressor for Windows
 ==========================================================
 
 Start: unzip anywhere, double-click PixelPress.exe (no installation).
@@ -38,6 +38,12 @@ Third-party tools and licenses: resources\bin\licenses
 
 Version 1.0.0 is the first stable release (10 Dec 2026). It follows the development builds
 numbered 1.0 to 1.4.6 and the 1.5.0 release candidate, and replaces all of them.
+
+What's new in 1.1.0 (internal rework, same results)
+- The engine was split into modules and the window, HEIC and native code hardened. On 430
+  reference photos every output is byte-for-byte the same as with 1.0.1.
+- "Date created" also works on paths longer than 260 characters.
+- The window runs sandboxed.
 
 What's new in 1.0.2 (one fix)
 - Fast / Balanced / Maximum: when every result is turned down by the quality check, the photo

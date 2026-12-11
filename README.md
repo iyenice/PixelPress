@@ -69,7 +69,7 @@ The sample photos the regression suite uses are not included (some are personal,
 
 ## Status and known limits
 
-Version 1.0.0 was the first stable release; 1.0.1 and 1.0.2 are fixes-only updates. Known limits:
+Version 1.0.0 was the first stable release; 1.0.1 and 1.0.2 are fixes-only updates. 1.1.0 restructures the code into modules without changing results. Known limits:
 
 - HEIC → JPEG does not keep the HDR gain map.
 - Balanced and Maximum: the Butteraugli check skips up to 511 px at the right and bottom edge.
