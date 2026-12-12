@@ -128,6 +128,30 @@ ipcMain.handle('open', (_e, p) => {
 ipcMain.handle('cancel', () => pipeline.cancelBatch());
 ipcMain.handle('cpu-count', () => os.cpus().length);
 
+// ---------------------------------------------------------------- About
+const REPO_URL = 'https://github.com/iyenice/PixelPress';
+function dataFolder() {
+  const p = portable.portableState();
+  return p.portable ? p.dataDir : app.getPath('userData');
+}
+function licencesFile() {
+  // THIRD_PARTY.txt sits next to PixelPress.exe in the zip; the encoders' own licence texts are in resources\bin\licenses.
+  const cands = [path.join(path.dirname(process.execPath), 'THIRD_PARTY.txt'), path.join(__dirname, '..', 'THIRD_PARTY.txt'), path.join(runtime.binDir(), 'licenses')];
+  return cands.find((c) => fs.existsSync(c)) || null;
+}
+ipcMain.handle('about-info', () => {
+  const p = portable.portableState();
+  return { version: runtime.APP_VERSION, electron: process.versions.electron, chrome: process.versions.chrome, node: process.versions.node,
+    dataDir: dataFolder(), portable: !!p.portable, portableReason: p.reason || '' };
+});
+ipcMain.handle('about-open', async (_e, what) => {
+  // Fixed targets only: the window cannot ask to open any other address or file.
+  if (what === 'github') { await shell.openExternal(REPO_URL); return true; }
+  if (what === 'licences') { const f = licencesFile(); if (f) await shell.openPath(f); return !!f; }
+  if (what === 'data') { const d = dataFolder(); try { fs.mkdirSync(d, { recursive: true }); } catch {} await shell.openPath(d); return true; }
+  return false;
+});
+
 ipcMain.handle('analyze', async (e, { file, opts, prevId }) => {
   if (prevId != null) await dropSession(prevId);
   const id = ++sessionSeq;

@@ -129,6 +129,8 @@ fi
 cp -R "$BIN_DIR" "$APP_DIR/resources/bin"
 [ -f "$SCRIPT_DIR/README.txt" ] && cp "$SCRIPT_DIR/README.txt" "$APP_DIR/"
 [ -f "$SCRIPT_DIR/pixelpress.cmd" ] && cp "$SCRIPT_DIR/pixelpress.cmd" "$APP_DIR/"
+[ -f "$REPO_ROOT/THIRD_PARTY.txt" ] && cp "$REPO_ROOT/THIRD_PARTY.txt" "$APP_DIR/"
+[ -f "$REPO_ROOT/LICENSE" ] && cp "$REPO_ROOT/LICENSE" "$APP_DIR/LICENSE.txt"
 
 node "$SCRIPT_DIR/setres.mjs" "$APP_DIR/${APP_NAME}.exe" "$STAGE_DIR/package.json"
 

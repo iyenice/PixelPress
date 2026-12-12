@@ -1076,3 +1076,31 @@ $('sSave').onclick = () => singleSave('auto');
 $('sSaveAs').onclick = () => singleSave('saveas');
 
 render();
+
+
+// ---------------- About ----------------
+let aboutLoaded = false;
+async function openAbout() {
+  $('about').hidden = false;
+  $('aboutClose').focus();
+  if (aboutLoaded) return;
+  try {
+    const a = await API.aboutInfo();
+    $('aboutVersion').textContent = `Version ${a.version}`;
+    $('aboutDataPath').textContent = a.dataDir + (a.portable ? '' : '  (not portable: ' + a.portableReason + ')');
+    $('aboutRuntime').textContent = `Electron ${a.electron} · Chromium ${a.chrome} · Node ${a.node}`;
+    aboutLoaded = true;
+  } catch {}
+}
+function closeAbout() { $('about').hidden = true; $('aboutBtn').focus(); }
+$('aboutBtn').addEventListener('click', openAbout);
+$('aboutClose').addEventListener('click', closeAbout);
+$('about').addEventListener('click', (e) => { if (e.target === $('about')) closeAbout(); });
+$('aboutGithub').addEventListener('click', () => API.aboutOpen('github'));
+$('aboutLicences').addEventListener('click', () => API.aboutOpen('licences'));
+$('aboutData').addEventListener('click', () => API.aboutOpen('data'));
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'F1') { e.preventDefault(); openAbout(); }
+  else if (e.key === 'Escape' && !$('about').hidden) closeAbout();
+});
+Promise.resolve().then(() => API.aboutInfo()).then((a) => { if (a && a.version) $('aboutVer').textContent = a.version; }).catch(() => {});

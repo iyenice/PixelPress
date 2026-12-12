@@ -138,7 +138,7 @@
       <input type="range" id="oxLevel" min="1" max="6" step="1" value="3" class="full">
     </details>
 
-    <div class="credits">jpegli · MozJPEG · libwebp · libavif · libjxl · SSIMULACRA2 · oxipng</div>
+    <button type="button" id="aboutBtn" class="credits linkbtn" title="About PixelPress (F1)">PixelPress <span id="aboutVer"></span> · by Ilker Yenice · About</button>
   </aside>
 
   <main class="main">
@@ -260,6 +260,33 @@
 </div>
 
 <div id="detail" class="detail" role="dialog" aria-label="Encoder details" hidden></div>
+
+<div id="about" class="about-wrap" role="dialog" aria-modal="true" aria-labelledby="aboutTitle" hidden>
+  <div class="about">
+    <div class="about-head">
+      <div class="logo big">P</div>
+      <div>
+        <div class="about-title" id="aboutTitle">PixelPress</div>
+        <div class="about-sub">Perceptual photo compressor for Windows</div>
+        <div class="about-ver" id="aboutVersion"></div>
+      </div>
+    </div>
+    <p class="about-by">Made by <b>Ilker Yenice</b> · © 2026</p>
+    <p class="about-text">Makes JPEG, HEIC, WebP and TIFF photos smaller at the same resolution while keeping them visually the same, with their camera data, colour profile and HDR layer.</p>
+    <div class="about-links">
+      <button type="button" class="btn" id="aboutGithub">Source on GitHub</button>
+      <button type="button" class="btn" id="aboutLicences">Licences</button>
+      <button type="button" class="btn" id="aboutData">Open data folder</button>
+    </div>
+    <div class="about-rows">
+      <div><span>Licence</span><span>MIT (free to use, change and share)</span></div>
+      <div><span>Data folder</span><span id="aboutDataPath" class="about-path"></span></div>
+      <div><span>Built with</span><span>Jpegli and libjxl (Google) · MozJPEG · SSIMULACRA2 (Cloudinary) · Butteraugli · libwebp · libavif · oxipng · libheif · UTIF · Electron</span></div>
+      <div><span>Runtime</span><span id="aboutRuntime"></span></div>
+    </div>
+    <div class="about-foot"><button type="button" class="btn primary" id="aboutClose">Close</button></div>
+  </div>
+</div>
 
 <div id="cmp" class="cmp" role="dialog" aria-modal="true" aria-labelledby="cmpTitle" hidden>
   <div class="cmp-head">

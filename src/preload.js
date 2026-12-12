@@ -26,6 +26,8 @@ contextBridge.exposeInMainWorld('api', {
   dropSession: (id) => (id != null ? ipcRenderer.invoke('drop-session', id) : Promise.resolve()),
   undoInfo: () => ipcRenderer.invoke('undo-info'),
   undoLast: () => ipcRenderer.invoke('undo-last'),
+  aboutInfo: () => ipcRenderer.invoke('about-info'),
+  aboutOpen: (what) => (['github', 'licences', 'data'].includes(what) ? ipcRenderer.invoke('about-open', what) : Promise.resolve(false)),
   onAnalyzeProgress: (cb) => subscribe('analyze-progress', cb),
   onProgress: (cb) => subscribe('progress', cb),
 });

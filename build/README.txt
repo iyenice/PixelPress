@@ -1,4 +1,4 @@
-PixelPress 1.2.1 - perceptual photo compressor for Windows
+PixelPress 1.2.2 - perceptual photo compressor for Windows
 ==========================================================
 
 Start: unzip anywhere, double-click PixelPress.exe (no installation).
@@ -43,6 +43,11 @@ Third-party tools and licenses: resources\bin\licenses
 
 Version 1.0.0 is the first stable release (10 Dec 2026). It follows the development builds
 numbered 1.0 to 1.4.6 and the 1.5.0 release candidate, and replaces all of them.
+
+What's new in 1.2.2
+- About page (bottom of the left panel, or F1): version, author, licence, links to the source
+  code, the licences of the bundled tools, and the data folder.
+- LICENSE.txt and THIRD_PARTY.txt are now included next to PixelPress.exe.
 
 What's new in 1.2.1
 - Fully portable: settings, presets, log, Undo record, cache and work files are kept in the
