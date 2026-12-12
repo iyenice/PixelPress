@@ -9,13 +9,13 @@
 <body>
 <div class="app">
   <aside class="side" aria-label="Optimization settings">
-    <div class="brand">
+    <button type="button" class="brand" id="brand" title="About PixelPress">
       <div class="logo" aria-hidden="true">P</div>
       <div>
         <div class="brand-name">PixelPress</div>
         <div class="brand-sub">Perceptual image optimizer</div>
       </div>
-    </div>
+    </button>
 
     <details id="presetBox">
       <summary>Preset <span class="sum" id="presetSum"></span></summary>
@@ -138,7 +138,6 @@
       <input type="range" id="oxLevel" min="1" max="6" step="1" value="3" class="full">
     </details>
 
-    <button type="button" id="aboutBtn" class="credits linkbtn" title="About PixelPress (F1)">PixelPress <span id="aboutVer"></span> · by Ilker Yenice · About</button>
   </aside>
 
   <main class="main">
@@ -261,30 +260,19 @@
 
 <div id="detail" class="detail" role="dialog" aria-label="Encoder details" hidden></div>
 
-<div id="about" class="about-wrap" role="dialog" aria-modal="true" aria-labelledby="aboutTitle" hidden>
-  <div class="about">
-    <div class="about-head">
-      <div class="logo big">P</div>
-      <div>
-        <div class="about-title" id="aboutTitle">PixelPress</div>
-        <div class="about-sub">Perceptual photo compressor for Windows</div>
-        <div class="about-ver" id="aboutVersion"></div>
-      </div>
-    </div>
-    <p class="about-by">Made by <b>Ilker Yenice</b> · © 2026</p>
-    <p class="about-text">Makes JPEG, HEIC, WebP and TIFF photos smaller at the same resolution while keeping them visually the same, with their camera data, colour profile and HDR layer.</p>
-    <div class="about-links">
-      <button type="button" class="btn" id="aboutGithub">Source on GitHub</button>
-      <button type="button" class="btn" id="aboutLicences">Licences</button>
-      <button type="button" class="btn" id="aboutData">Open data folder</button>
-    </div>
-    <div class="about-rows">
-      <div><span>Licence</span><span>MIT (free to use, change and share)</span></div>
-      <div><span>Data folder</span><span id="aboutDataPath" class="about-path"></span></div>
-      <div><span>Built with</span><span>Jpegli and libjxl (Google) · MozJPEG · SSIMULACRA2 (Cloudinary) · Butteraugli · libwebp · libavif · oxipng · libheif · UTIF · Electron</span></div>
-      <div><span>Runtime</span><span id="aboutRuntime"></span></div>
-    </div>
-    <div class="about-foot"><button type="button" class="btn primary" id="aboutClose">Close</button></div>
+<div id="about" class="about-wrap" hidden>
+  <div class="aboutBox" role="dialog" aria-modal="true" aria-label="About PixelPress">
+    <div class="aboutTop"><div class="logo big" aria-hidden="true">P</div><div><b class="aboutName">PixelPress</b><div class="dim" id="aboutVersion"></div></div></div>
+    <p class="aboutLine">Makes photos smaller at the same resolution, without visible change, keeping their camera data, colour profile and HDR layer.</p>
+    <p class="aboutLine">Made by <b>Ilker Yenice</b></p>
+    <div class="aboutLinks"><button type="button" class="link" id="aboutGithub">Source code on GitHub</button></div>
+    <dl class="aboutFacts">
+      <dt>Licence</dt><dd>MIT</dd>
+      <dt>Data</dt><dd id="aboutDataPath"></dd>
+    </dl>
+    <p class="aboutSmall dim">Built on Jpegli and libjxl (Google), MozJPEG, SSIMULACRA2 (Cloudinary), Butteraugli, libwebp, libavif, oxipng, libheif and UTIF. Their licences are listed in THIRD_PARTY.txt next to PixelPress.exe.</p>
+    <div class="aboutBtns"><button type="button" class="btn ghost small" id="aboutData">Open data folder</button><button type="button" class="btn ghost small" id="aboutLicences">Licences</button><span class="grow"></span><button type="button" class="btn primary small" id="aboutClose">Close</button></div>
+    <div class="aboutCopy dim" id="aboutCopy"></div>
   </div>
 </div>
 

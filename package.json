@@ -1,7 +1,7 @@
 {
   "name": "pixelpress",
   "productName": "PixelPress",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Perceptual image optimizer: JPEGmini-style JPEG/HEIC/WebP/TIFF compression with Jpegli, MozJPEG, WebP, AVIF, JPEG XL",
   "main": "src/main.js",
   "author": "Ilker Yenice",

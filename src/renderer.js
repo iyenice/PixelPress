@@ -1078,24 +1078,20 @@ $('sSaveAs').onclick = () => singleSave('saveas');
 render();
 
 
-// ---------------- About ----------------
-let aboutLoaded = false;
+// ---------------- About (opened from the logo, like FrameForge) ----------------
 async function openAbout() {
-  $('about').hidden = false;
-  $('aboutClose').focus();
-  if (aboutLoaded) return;
   try {
     const a = await API.aboutInfo();
-    $('aboutVersion').textContent = `Version ${a.version}`;
-    $('aboutDataPath').textContent = a.dataDir + (a.portable ? '' : '  (not portable: ' + a.portableReason + ')');
-    $('aboutRuntime').textContent = `Electron ${a.electron} · Chromium ${a.chrome} · Node ${a.node}`;
-    aboutLoaded = true;
+    $('aboutVersion').textContent = 'Version ' + a.version;
+    $('aboutDataPath').textContent = a.dataDir + (a.portable ? '  (portable: everything PixelPress keeps is here)' : '  (the folder next to PixelPress.exe cannot be written, so Windows\u2019 settings folder is used)');
+    $('aboutCopy').textContent = '\u00a9 ' + Math.max(2026, new Date().getFullYear()) + ' Ilker Yenice';
   } catch {}
+  $('about').hidden = false; $('aboutClose').focus();
 }
-function closeAbout() { $('about').hidden = true; $('aboutBtn').focus(); }
-$('aboutBtn').addEventListener('click', openAbout);
+function closeAbout() { $('about').hidden = true; $('brand').focus(); }
+$('brand').addEventListener('click', openAbout);
 $('aboutClose').addEventListener('click', closeAbout);
-$('about').addEventListener('click', (e) => { if (e.target === $('about')) closeAbout(); });
+$('about').addEventListener('mousedown', (e) => { if (e.target === $('about')) closeAbout(); });
 $('aboutGithub').addEventListener('click', () => API.aboutOpen('github'));
 $('aboutLicences').addEventListener('click', () => API.aboutOpen('licences'));
 $('aboutData').addEventListener('click', () => API.aboutOpen('data'));
@@ -1103,4 +1099,3 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'F1') { e.preventDefault(); openAbout(); }
   else if (e.key === 'Escape' && !$('about').hidden) closeAbout();
 });
-Promise.resolve().then(() => API.aboutInfo()).then((a) => { if (a && a.version) $('aboutVer').textContent = a.version; }).catch(() => {});
