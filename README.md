@@ -14,6 +14,7 @@ This repository is source only: there is no ready-to-run download. See **Buildin
 - **Refuses damaged input:** truncated or corrupt JPEGs are left untouched with a clear message; CMYK print files are never converted.
 - **Resize and metadata control:** optional resize (long edge, width, height, percent, megapixels; never enlarges), and a choice to keep all metadata, remove only the location, or remove everything except the colour profile. Settings can be saved as named presets.
 - **Inputs:** JPEG, HEIC, PNG, WebP and TIFF.
+- **Portable:** settings, presets, log, undo record and work files stay in a `data` folder next to `PixelPress.exe`; nothing is written to AppData or the Windows temp folder.
 - **Command line:** `pixelpress.cmd <files or folders> [--out folder | --replace] [--speed instant|fast|balanced|max] [--quality 60-95] [--pack auto|smallest|faster|fastest] [--resize long:2048] [--metadata all|no-location|none] [--jobs n] [--report file.csv]`.
 
 `build/README.txt` is the user guide that ships with the app, including the change history.
@@ -63,6 +64,7 @@ node tests/run_tests.js          # full corpus regression suite
 node tests/undo_cli_test.js      # undo, folder structure, command line
 node tests/win_audit_test.js     # header parsing, dates, packing, Windows specifics
 node tests/inputs_test.js        # resize, metadata options, WebP and TIFF input
+node tests/portable_test.js      # everything stays in the data folder next to the exe
 node tests/stress_test.js <dir>  # stop mid-batch, full disk, name clashes, odd names (needs 12+ JPEGs)
 ```
 

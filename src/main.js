@@ -5,6 +5,11 @@ const fs = require('fs');
 const fsp = fs.promises;
 const os = require('os');
 
+// Portable: settings, log, undo record, cache and work files live in "data" next to PixelPress.exe.
+// Must run before anything asks Electron for a path or takes the single-instance lock.
+const portable = process.env.PIXELPRESS_TEST ? { portableState: () => ({ portable: false }) } : require('./engine/portable');
+if (!process.env.PIXELPRESS_TEST) portable.setupPortable(app);
+
 const runtime = require('./engine/runtime');
 const media = require('./engine/media');
 const codecs = require('./engine/codecs');
@@ -51,6 +56,7 @@ if (IS_CLI) app.whenReady().then(async () => {
 });
 else if (!process.env.PIXELPRESS_TEST) app.whenReady().then(() => {
   runtime.cleanStaleTemp();
+  { const p = portable.portableState(); runtime.logLine(p.portable ? `portable data folder: ${p.dataDir}${p.copied && p.copied.length ? ` (copied from the old AppData profile: ${p.copied.join(', ')})` : ''}` : `portable data folder not used: ${p.reason}`); }
   runtime.logLine(`start ${app.getVersion()} ${os.release()} ${os.cpus().length} cores ${Math.round(os.totalmem() / 1e9)} GB`);
   createWindow();
   const r = safety.journalRecover();

@@ -1,7 +1,12 @@
-PixelPress 1.2.0 - perceptual photo compressor for Windows
+PixelPress 1.2.1 - perceptual photo compressor for Windows
 ==========================================================
 
 Start: unzip anywhere, double-click PixelPress.exe (no installation).
+Portable: PixelPress keeps everything it writes for itself - settings, presets, statistics, the
+log, the Undo record and its temporary work files - in the "data" folder next to PixelPress.exe.
+Nothing goes to AppData or the Windows temp folder. Move or copy the whole PixelPress folder and
+the settings go with it; delete the folder and nothing is left behind. (If the folder cannot be
+written, for example under Program Files, it falls back to the usual Windows folders.)
 Windows SmartScreen may warn because the app is unsigned: "More info" -> "Run anyway".
 
 Quality presets (Settings > Quality target)
@@ -38,6 +43,12 @@ Third-party tools and licenses: resources\bin\licenses
 
 Version 1.0.0 is the first stable release (10 Dec 2026). It follows the development builds
 numbered 1.0 to 1.4.6 and the 1.5.0 release candidate, and replaces all of them.
+
+What's new in 1.2.1
+- Fully portable: settings, presets, log, Undo record, cache and work files are kept in the
+  "data" folder next to PixelPress.exe instead of AppData and the Windows temp folder. On the
+  first start, settings and presets from an earlier version are copied over from AppData (the
+  old copy is not changed). pixelpress.cmd also keeps its status files in data\temp.
 
 What's new in 1.2.0
 - Resize (Resize & metadata in the left panel, or --resize): long edge, width, height, percent

@@ -9,9 +9,12 @@ if not exist "%~dp0PixelPress.exe" (
   >&2 echo PixelPress error: "%~dp0PixelPress.exe" not found.
   goto :cleanup
 )
-set "PP_TMP=%TEMP%"
+rem Portable: the two small status files go into the app's own data\temp folder; the Windows
+rem temp folder is used only if that folder cannot be created (read-only location).
+set "PP_TMP=%~dp0data\temp"
+if not exist "%PP_TMP%\" mkdir "%PP_TMP%" >nul 2>&1
+if not exist "%PP_TMP%\" set "PP_TMP=%TEMP%"
 if not defined PP_TMP set "PP_TMP=%TMP%"
-if not defined PP_TMP set "PP_TMP=%~dp0"
 set "PP_EXIT_FILE=%PP_TMP%\pp-exit-%RANDOM%-%RANDOM%-%RANDOM%.txt"
 set "PP_ERR_FILE=%PP_TMP%\pp-err-%RANDOM%-%RANDOM%-%RANDOM%.txt"
 if exist "%PP_EXIT_FILE%" del "%PP_EXIT_FILE%" >nul 2>&1

@@ -8,7 +8,7 @@ const { spawn } = require('child_process');
 const crypto = require('crypto');
 
 const APP_VERSION = (() => {
-  try { return require('../../package.json').version; } catch { return '1.2.0'; }
+  try { return require('../../package.json').version; } catch { return '1.2.1'; }
 })();
 
 const NULDEV = process.platform === 'win32' ? 'NUL' : '/dev/null';
